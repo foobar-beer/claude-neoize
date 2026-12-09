@@ -86,7 +86,8 @@ def _fetch_task(task_id):
     ok, out = nl.cypher(
         "MATCH (t:Task {product:$product, id:$id}) "
         "RETURN t.id AS id, t.state AS state, t.title AS title, t.streamId AS streamId, "
-        "t.ytIssue AS ytIssue, coalesce(toString(t.highRisk),'') AS highRisk", {"id": task_id})
+        "t.ytIssue AS ytIssue, coalesce(toString(t.highRisk),'') AS highRisk, "
+        "coalesce(t.implementerModel,'') AS implementerModel", {"id": task_id})
     if not ok:
         return None
     rs = nl.rows(out)
@@ -274,8 +275,16 @@ def cmd_start(args):
     if not _require_container():
         return 1
     ok, msg = _transition(args.task, "IN_PROGRESS")
-    print(msg if ok else "", end="")
-    return 0 if ok else _die(msg)
+    if not ok:
+        return _die(msg)
+    # The implementer records its OWN model here, which the DONE gate treats as authoritative: it is what
+    # a different-model reviewer is checked against. Recording it about yourself (not about another agent)
+    # is what keeps the cross-model guarantee from being fabricated.
+    if getattr(args, "model", None):
+        nl.cypher("MATCH (t:Task {product:$product, id:$id}) SET t.implementerModel=$m",
+                  {"id": args.task, "m": args.model})
+    print(msg, end="")
+    return 0
 
 
 def cmd_submit(args):
@@ -413,6 +422,8 @@ def cmd_scan_diff(args):
 def cmd_done(args):
     if not _require_container():
         return 1
+    if getattr(args, "allow_markers", False) and not args.reason:
+        return _die("--allow-markers requires --reason explaining why the markers are acceptable")
     task = _fetch_task(args.task)
     if not task:
         return _die(f"no Task '{args.task}'")
@@ -428,10 +439,15 @@ def cmd_done(args):
                                "coalesce(c.criterionId,'') AS criterionId, c.kind AS kind")
     reviews = _fetch_reviews(args.task)
 
+    # The diff floor is a heuristic, not a correctness gate. --allow-markers waives it for this task, but
+    # only the floor: every other requirement below still blocks. A waiver is never silent.
+    waived = bool(diff_findings) and getattr(args, "allow_markers", False)
+    markers = sorted({m for m, _, _ in diff_findings})
+
     reasons = []
-    if diff_findings:
+    if diff_findings and not waived:
         reasons.append(f"diff scan found {len(diff_findings)} provisional-work marker(s): "
-                       + ", ".join(sorted({m for m, _, _ in diff_findings})))
+                       + ", ".join(markers))
     reasons += wfgate.done_blockers(task, criteria, evidence, reviews)
 
     if reasons:
@@ -441,16 +457,29 @@ def cmd_done(args):
         print("Nothing was written. Address each item, then re-run.", file=sys.stderr)
         return 1
 
-    # Clean: record the diff scan as evidence, then flip to DONE.
-    eid = _uid("ev")
-    _merge_node("Evidence", eid, {"taskId": args.task, "kind": "diff",
-                                  "ref": f"clean diff scan of {os.path.basename(args.diff_file)}", "at": _now()})
-    _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", eid)
+    if waived:
+        # Record the waiver, not a clean scan: the markers are real and the reason stands beside them.
+        print(f"wf: diff scan found {len(diff_findings)} marker(s) WAIVED by --allow-markers: "
+              + ", ".join(markers), file=sys.stderr)
+        print(f"     reason: {args.reason}", file=sys.stderr)
+        wid = _uid("ev")
+        _merge_node("Evidence", wid, {"taskId": args.task, "kind": "diff",
+                    "ref": f"diff scan WAIVED for {os.path.basename(args.diff_file)}: "
+                           f"{len(diff_findings)} marker(s) ({', '.join(markers)}); reason: {args.reason}",
+                    "at": _now()})
+        _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", wid)
+    else:
+        eid = _uid("ev")
+        _merge_node("Evidence", eid, {"taskId": args.task, "kind": "diff",
+                    "ref": f"clean diff scan of {os.path.basename(args.diff_file)}", "at": _now()})
+        _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", eid)
+
     ok, msg = _transition(args.task, "DONE")
     if not ok:
         return _die(msg)
+    scan_note = f"diff markers waived ({len(diff_findings)})" if waived else "diff clean"
     print(f"task '{args.task}' DONE. {len(criteria)} criteria satisfied, "
-          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), diff clean.")
+          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), {scan_note}.")
     return 0
 
 
@@ -798,18 +827,25 @@ def main():
     r.add_argument("--task", required=True)
     r.add_argument("--reviewer", required=True, help="reviewing model id, or grok")
     r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes"])
-    r.add_argument("--implementer", required=True,
-                   help="the model that implemented the work; the gate requires a different reviewer, "
-                        "and a pass that does not record it will not satisfy the gate")
+    r.add_argument("--implementer",
+                   help="fallback only: the model that implemented the work. The gate prefers the task's "
+                        "own implementerModel (set by the implementer at wf start --model); pass this only "
+                        "for a task started before that was recorded. The gate still fails closed if "
+                        "neither source records an implementer model.")
     r.add_argument("--findings")
     r.add_argument("--id")
     r.set_defaults(func=cmd_review)
 
-    for name, fn, helptext in [("start", cmd_start, "TODO -> IN_PROGRESS"),
-                               ("submit", cmd_submit, "IN_PROGRESS -> IN_REVIEW")]:
-        p = sub.add_parser(name, help=helptext)
-        p.add_argument("task")
-        p.set_defaults(func=fn)
+    st = sub.add_parser("start", help="TODO -> IN_PROGRESS")
+    st.add_argument("task")
+    st.add_argument("--model", help="the model implementing this task, recorded as the task's "
+                    "implementerModel. The DONE gate requires a reviewer on a different model, and this "
+                    "is what it checks against, so pass your OWN model.")
+    st.set_defaults(func=cmd_start)
+
+    sm = sub.add_parser("submit", help="IN_PROGRESS -> IN_REVIEW")
+    sm.add_argument("task")
+    sm.set_defaults(func=cmd_submit)
 
     b = sub.add_parser("block", help="mark a task BLOCKED with a reason")
     b.add_argument("task")
@@ -852,6 +888,13 @@ def main():
     dn.add_argument("task")
     dn.add_argument("--diff-file", dest="diff_file", required=True,
                     help="the task's change as a unified diff (an empty file is fine for a no-code task)")
+    dn.add_argument("--allow-markers", dest="allow_markers", action="store_true",
+                    help="waive the diff-scan floor for this task (needs --reason). The floor is a "
+                         "heuristic, not a correctness gate: use only for a legitimate marker, such as a "
+                         "marker detector's own test fixtures. Every other gate requirement still holds, "
+                         "the waived markers are printed, and the waiver with its reason is recorded as "
+                         "Evidence on the task.")
+    dn.add_argument("--reason", help="why the waived markers are acceptable (required with --allow-markers)")
     dn.set_defaults(func=cmd_done)
 
     op = sub.add_parser("open", help="list open tasks (not DONE or DEFERRED)")
