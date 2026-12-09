@@ -11,7 +11,7 @@ import wfschema  # noqa: E402
 class TestConstants(unittest.TestCase):
     def test_states_and_approver(self):
         self.assertIn("DONE", wfschema.TASK_STATES)
-        self.assertEqual(wfschema.DEFERRAL_APPROVER, "jakub")
+        self.assertEqual(wfschema.DEFERRAL_APPROVER, "owner")
         self.assertIn("Task", wfschema.labels())
         self.assertIn("Evidence", wfschema.labels())
 

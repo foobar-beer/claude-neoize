@@ -302,6 +302,15 @@ def cmd_unblock(args):
     return (print(f"task '{args.task}' unblocked -> IN_PROGRESS") or 0) if ok else _die(msg)
 
 
+def _approver():
+    """Who may approve a deferral: the human owner of this machine or project, never an agent. Configurable
+    so the plugin is not tied to one person: NEOIZE_APPROVER wins, else project.json "approver", else the
+    schema's generic default. Set NEOIZE_APPROVER to your own handle to personalise it."""
+    return (os.environ.get("NEOIZE_APPROVER")
+            or nl.project_json().get("approver")
+            or wfschema.DEFERRAL_APPROVER)
+
+
 def cmd_escalate(args):
     if not _require_container():
         return 1
@@ -318,7 +327,7 @@ def cmd_escalate(args):
     if args.task and _node_exists("Task", args.task):
         _merge_rel("Escalation", eid, "OF_TASK", "Task", args.task)
     print(f"escalation '{eid}' raised by {raised}: {args.reason}")
-    print(f"  {wfschema.DEFERRAL_APPROVER} resolves it with: wf resolve-escalation {eid} --by {wfschema.DEFERRAL_APPROVER}")
+    print(f"  {_approver()} resolves it with: wf resolve-escalation {eid} --by {_approver()}")
     return 0
 
 
@@ -343,7 +352,7 @@ def cmd_defer(args):
     if not task:
         return _die(f"no Task '{args.task}'")
     escalations = _fetch_escalations(args.task)
-    reasons = wfgate.defer_blockers(args.task, escalations, args.approved_by, wfschema.DEFERRAL_APPROVER)
+    reasons = wfgate.defer_blockers(args.task, escalations, args.approved_by, _approver())
     if reasons:
         print(f"wf: REFUSED to defer task '{args.task}':", file=sys.stderr)
         for r in reasons:
@@ -595,7 +604,7 @@ def cmd_backup(args):
     base = _home_repo()
     if not os.path.isdir(os.path.join(base, ".git")):
         print(f"wf: {base} is not a git repo, so the snapshot is written but not pushed. "
-              f"Back the global home with the neoize-home repo, a project with its dev-toolbox.", file=sys.stderr)
+              f"Back the global home with its own private repo, a project with its dev-toolbox.", file=sys.stderr)
         return 0
     if nl.mode() != "global":
         print(f"wf: snapshot written under {base}/workstate. Commit and push it with the project's "
@@ -734,7 +743,7 @@ def main():
     ub.add_argument("task")
     ub.set_defaults(func=cmd_unblock)
 
-    es = sub.add_parser("escalate", help="raise an Escalation for Jakub")
+    es = sub.add_parser("escalate", help="raise an Escalation for the deferral approver (the human owner)")
     es.add_argument("--reason", required=True)
     es.add_argument("--task")
     es.add_argument("--stream")

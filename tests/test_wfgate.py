@@ -72,20 +72,20 @@ class TestDoneBlockers(unittest.TestCase):
 
 class TestDeferBlockers(unittest.TestCase):
     def test_wrong_approver_blocks(self):
-        r = wfgate.defer_blockers("t1", [], approved_by="agent", approver="jakub")
-        self.assertTrue(any("approved by 'jakub'" in x for x in r))
+        r = wfgate.defer_blockers("t1", [], approved_by="agent", approver="owner")
+        self.assertTrue(any("approved by 'owner'" in x for x in r))
 
     def test_missing_escalation_blocks(self):
-        r = wfgate.defer_blockers("t1", [], approved_by="jakub", approver="jakub")
+        r = wfgate.defer_blockers("t1", [], approved_by="owner", approver="owner")
         self.assertTrue(any("no resolved Escalation" in x for x in r))
 
     def test_happy_path(self):
-        esc = [{"taskId": "t1", "resolved": "true", "resolvedBy": "jakub"}]
-        self.assertEqual(wfgate.defer_blockers("t1", esc, "jakub", "jakub"), [])
+        esc = [{"taskId": "t1", "resolved": "true", "resolvedBy": "owner"}]
+        self.assertEqual(wfgate.defer_blockers("t1", esc, "owner", "owner"), [])
 
     def test_escalation_for_other_task_does_not_count(self):
-        esc = [{"taskId": "t2", "resolved": "true", "resolvedBy": "jakub"}]
-        r = wfgate.defer_blockers("t1", esc, "jakub", "jakub")
+        esc = [{"taskId": "t2", "resolved": "true", "resolvedBy": "owner"}]
+        r = wfgate.defer_blockers("t1", esc, "owner", "owner")
         self.assertTrue(any("no resolved Escalation" in x for x in r))
 
 

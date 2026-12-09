@@ -146,8 +146,9 @@ A task moves through a fixed state machine, `TODO -> IN_PROGRESS -> IN_REVIEW ->
   - every acceptance criterion has evidence of how it was met;
   - a `pass` review exists from a model other than the one that implemented the task;
   - a diff scan of the change finds no provisional-work markers (a `TODO`, a `NotImplemented`, a `.skip`, a "for now").
-- **DEFERRED** goes only through `wf defer`, which refuses unless a resolution approved by `jakub` exists for
-  the task. No agent approves its own deferral, so parking work is a decision on the record.
+- **DEFERRED** goes only through `wf defer`, which refuses unless a resolution approved by the configured
+  approver exists for the task. The approver is `NEOIZE_APPROVER` (or `approver` in project.json, default
+  `owner`), so parking work is a human decision on the record and no agent approves its own deferral.
 
 So "done" is a state the graph can prove rather than a word a session reports about itself. The knowledge
 layer rebuilds from files, so work state is the only graph-only data. `wf backup` exports it to one JSON
@@ -203,16 +204,17 @@ wf migrate                            # create the work-state constraints (once 
 wf stream S --title "..."             # a stream of work; then create tasks under it
 wf task T --stream S --title "..."    # a task (TODO); start / submit move it along the state machine
 wf done T --diff-file D               # the gate: DONE only with evidence, a cross-model pass review, a clean diff
-wf defer T --reason R --approved-by jakub   # only with a jakub-approved escalation on record
+wf defer T --reason R --approved-by owner   # only with an approved escalation on record (approver is configurable)
 wf backup                             # export work-state then commit and push the private home repo
 wf import                             # restore work-state from the export and re-derive relationships
 ```
 
 For a terminal run outside Claude Code the connection comes from the environment, with local defaults
 matching the shipped compose: `NEOIZE_NEO4J_CONTAINER` (neoize-neo4j), `NEOIZE_NEO4J_USER` (neo4j),
-`NEOIZE_NEO4J_PASSWORD` (neoize-local). `NEOIZE_PRODUCT` overrides the resolved product and `NEOIZE_HOME`
-the shared server location. Inside the plugin the connection comes from the options you configured
-instead. The password is a local loopback throwaway, not a secret.
+`NEOIZE_NEO4J_PASSWORD` (neoize-local). `NEOIZE_PRODUCT` overrides the resolved product, `NEOIZE_HOME`
+the shared server location and `NEOIZE_APPROVER` the work-state deferral approver (default `owner`). Inside
+the plugin the connection comes from the options you configured instead. The password is a local loopback
+throwaway, not a secret.
 
 ## Keeping it fresh
 

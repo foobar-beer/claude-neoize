@@ -646,7 +646,7 @@ TOOLS = [
     },
     {
         "name": "wf_escalate",
-        "description": "MUTATING. Raise an Escalation for Jakub, the only one who can approve a deferral.",
+        "description": "MUTATING. Raise an Escalation for the configured deferral approver (the human owner), the only one who can approve a deferral.",
         "inputSchema": {"type": "object", "properties": {"reason": {"type": "string"}, "task": {"type": "string"}, "stream": {"type": "string"}, "by": {"type": "string"}}, "required": ["reason"]}
     },
     {
@@ -656,7 +656,7 @@ TOOLS = [
     },
     {
         "name": "wf_defer",
-        "description": "GATE. Defer a task. Refuses unless a resolved Escalation approved by jakub exists and approvedBy is jakub. No agent can self-approve.",
+        "description": "GATE. Defer a task. Refuses unless a resolved Escalation approved by the configured approver exists and approvedBy matches it. No agent can self-approve.",
         "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "reason": {"type": "string"}, "approvedBy": {"type": "string"}}, "required": ["task", "reason", "approvedBy"]}
     }
 ]

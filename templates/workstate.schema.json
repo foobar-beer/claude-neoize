@@ -16,9 +16,9 @@
   },
   "gated_transitions": {
     "DONE": "every acceptance criterion has satisfying Evidence, the diff scan is clean, tests pass, and a Review with verdict=pass by a model different from the implementer exists",
-    "DEFERRED": "a resolved Escalation approved by jakub exists for the task"
+    "DEFERRED": "a resolved Escalation approved by the configured deferral approver exists for the task"
   },
-  "deferral_approver": "jakub",
+  "deferral_approver": "owner",
   "diff_scan_markers": ["TODO", "FIXME", "XXX", "HACK", "stub", "NotImplemented", "NotImplementedError", "@Disabled", "@Ignore", ".skip", "for now", "simplified", "temporary", "placeholder"],
 
   "$defs": {
@@ -98,7 +98,7 @@
         "product": { "type": "string" },
         "taskId": { "type": "string" },
         "reason": { "type": "string" },
-        "approvedBy": { "type": "string", "description": "Must be the configured deferral approver (jakub). No agent may self-approve." },
+        "approvedBy": { "type": "string", "description": "Must be the configured deferral approver (NEOIZE_APPROVER, or project.json approver, default 'owner'). No agent may self-approve." },
         "at": { "type": "string" }
       }
     },
