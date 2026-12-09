@@ -63,6 +63,15 @@ class TestDoneBlockers(unittest.TestCase):
         r = wfgate.done_blockers(self._task(), crit, ev, rev)
         self.assertTrue(any("different model" in x for x in r))
 
+    def test_pass_without_implementer_model_blocks(self):
+        # Fail closed: a pass that does not record the implementer model cannot prove a cross-model
+        # review, so it must not satisfy the gate.
+        crit = [{"id": "c1"}]
+        ev = [{"criterionId": "c1"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev)
+        self.assertTrue(any("does not record the implementer model" in x for x in r))
+
     def test_happy_path_no_blockers(self):
         crit = [{"id": "c1"}, {"id": "c2"}]
         ev = [{"criterionId": "c1"}, {"criterionId": "c2"}]

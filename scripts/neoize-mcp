@@ -60,7 +60,7 @@ USER = os.environ.get("NEOIZE_NEO4J_USER") or "neo4j"
 PASSWORD = os.environ.get("NEOIZE_NEO4J_PASSWORD") or "neoize-local"
 
 SERVER_NAME = "neoize-neo4j"
-SERVER_VERSION = "0.4.5"
+SERVER_VERSION = "0.6.0"
 
 # The reserved product id for the universal layer, read by every session on top of its own product.
 SHARED = "shared"
@@ -270,6 +270,12 @@ def tool_check_lessons(args):
 
 def tool_check_graph(args):
     return _cli("check-graph", timeout=120)
+
+
+def tool_graph_health(args):
+    args = args or {}
+    sub = ["graph-health"] + (["--all"] if args.get("all") else [])
+    return _cli(*sub, timeout=120)
 
 
 def tool_sync_queries(args):
@@ -534,6 +540,16 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}}
     },
     {
+        "name": "graph_health",
+        "description": "Graph-wide lesson health (needs the graph): lessons whose kind or scope is off the "
+                       "closed taxonomy, oversized bodies, titles shared by more than one lesson, and "
+                       "reach-conflating scope. Read-only. Pass all=true to scan every product.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"all": {"type": "boolean", "description": "Scan every product, not just this project's read union."}}
+        }
+    },
+    {
         "name": "sync_queries",
         "description": "Re-sync .neoize/queries/*.cypher from the plugin's shipped query templates, QUERIES "
                        "ONLY (never lessons, the collector, triggers or anything else). A project's saved "
@@ -673,6 +689,7 @@ DISPATCH = {
     "rebuild_structure": tool_rebuild_structure,
     "check_lessons": tool_check_lessons,
     "check_graph": tool_check_graph,
+    "graph_health": tool_graph_health,
     "sync_queries": tool_sync_queries,
     "promote_lessons": tool_promote,
     "load_shared": tool_load_shared,

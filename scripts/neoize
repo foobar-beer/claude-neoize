@@ -37,6 +37,7 @@ into the shared layer.
   neoize check [path]       # validate lessons files against the schema: enums, required, dup ids, supersedes
   neoize sync-queries       # re-sync .neoize/queries from the plugin templates (queries only; dry by default)
   neoize check-graph        # run the project's structural check (.neoize/check.py), if it has one
+  neoize graph-health [--all] # graph-wide lesson health: off-enum taxonomy, oversized, duplicate titles
   neoize query "<cypher>"   # run one Cypher query ($product and $products are bound for scoping)
   neoize product [--set ID] # print (or set) the product and mode this project resolves to
   neoize promote --lessons x,y  # move project lessons up into the shared layer (~/.neoize/shared)
@@ -414,6 +415,87 @@ def cmd_check(args):
     for kind, where, detail in findings:
         print(f"  {kind:20s} {where:28s} {detail}", file=sys.stderr)
     return 1
+
+
+def _plain_rows(proc):
+    """Parse cypher-shell --format plain output into a list of dict rows (header row maps the columns).
+    Empty list on a failed query or no rows, so a caller never has to special-case the shapes."""
+    import csv
+    import io
+    out = (proc.stdout or "").strip()
+    if proc.returncode != 0 or not out:
+        return []
+    reader = list(csv.reader(io.StringIO(out), skipinitialspace=True))
+    if not reader:
+        return []
+    header = [h.strip() for h in reader[0]]
+    rows = []
+    for r in reader[1:]:
+        if len(r) == len(header):
+            rows.append({header[i]: r[i] for i in range(len(header))})
+    return rows
+
+
+def cmd_graph_health(args):
+    """Graph-wide health analysis (needs the graph), the dry-run report D3b acts on and the signal the
+    D6 drift monitor watches. Reports, across the read union, the mechanically detectable issues: lessons
+    whose kind or scope is off the closed taxonomy, oversized lesson bodies, titles shared by more than
+    one lesson, and reach-conflating scope on a non-shared lesson (a promotion or scope-review candidate).
+    It reads, never writes. Contradictions are not mechanically detectable and are left to a read pass for
+    Jakub, per the design. Exit 0 clean, 1 findings, 2 graph down."""
+    container, _, _ = _env()
+    if not _container_running(container):
+        print(f"Neo4j container '{container}' is NOT running. Start it with: neoize up", file=sys.stderr)
+        return 2
+    kinds = ["rule", "gotcha", "reference", "convention", "process"]
+    scopes = ["situational", "always"]
+    over = args.max_chars
+    cond = "true" if args.all else "l.product IN $products"
+    where = "all products" if args.all else f"read union {_read_products()}"
+
+    total = _plain_rows(_cypher(f"MATCH (l:Lesson) WHERE {cond} RETURN count(*) AS n"))
+    n_total = int(total[0]["n"]) if total else 0
+    print(f"=== graph-health: {where} ===")
+    print(f"Lessons examined: {n_total}")
+    findings = 0
+
+    offenum = _plain_rows(_cypher(
+        f"MATCH (l:Lesson) WHERE {cond} AND (NOT l.kind IN $kinds OR NOT l.scope IN $scopes) "
+        "RETURN l.product AS p, l.id AS id, l.kind AS kind, l.scope AS scope ORDER BY p, id",
+        {"kinds": kinds, "scopes": scopes}))
+    print(f"\nOff-enum taxonomy (kind not in {kinds} or scope not in {scopes}): {len(offenum)}")
+    for r in offenum:
+        print(f"  [{r['p']}] {r['id']}  kind={r['kind']} scope={r['scope']}")
+    findings += len(offenum)
+
+    oversized = _plain_rows(_cypher(
+        f"MATCH (l:Lesson) WHERE {cond} AND size(coalesce(l.body, '')) > $over "
+        "RETURN l.product AS p, l.id AS id, size(coalesce(l.body, '')) AS chars ORDER BY chars DESC",
+        {"over": over}))
+    print(f"\nOversized lessons (body over {over} chars): {len(oversized)}")
+    for r in oversized:
+        print(f"  [{r['p']}] {r['id']}  {r['chars']} chars")
+    findings += len(oversized)
+
+    dups = _plain_rows(_cypher(
+        f"MATCH (l:Lesson) WHERE {cond} "
+        "WITH toLower(trim(coalesce(l.title, ''))) AS t, collect(l.product + '/' + l.id) AS who "
+        "WHERE t <> '' AND size(who) > 1 RETURN t AS title, who AS who ORDER BY size(who) DESC"))
+    print(f"\nDuplicate titles (one title on more than one lesson): {len(dups)}")
+    for r in dups:
+        print(f"  \"{r['title']}\"  ->  {r['who']}")
+    findings += len(dups)
+
+    promote = [r for r in offenum
+               if r["scope"] in ("universal", "general") and r["p"] != "shared"]
+    print(f"\nPromotion / scope-review candidates (reach-conflating scope on a non-shared lesson): "
+          f"{len(promote)}")
+    for r in promote:
+        print(f"  [{r['p']}] {r['id']}  scope={r['scope']}")
+
+    print("\nContradictions: not mechanically detectable; a read pass flags them for Jakub (DESIGN D3b).")
+    print(f"\nTotal mechanical findings: {findings}")
+    return 1 if findings else 0
 
 
 # ----------------------------------------------------------------------------- product / sharing
@@ -917,6 +999,11 @@ def main():
     cg = sub.add_parser("check-graph", help="run the project's structural check (.neoize/check.py)")
     cg.add_argument("rest", nargs=argparse.REMAINDER, help="args passed through to check.py")
     cg.set_defaults(func=cmd_check_graph)
+
+    gh = sub.add_parser("graph-health", help="graph-wide lesson health: off-enum, oversized, duplicates")
+    gh.add_argument("--max-chars", type=int, default=4000, help="oversized threshold for a lesson body")
+    gh.add_argument("--all", action="store_true", help="scan every product, not just this project's read union")
+    gh.set_defaults(func=cmd_graph_health)
 
     q = sub.add_parser("query", help="run one Cypher query")
     q.add_argument("cypher", help="the Cypher query")
