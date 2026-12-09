@@ -61,6 +61,21 @@ def main():
         if n and n != "0":
             lines.append(f"  open escalations needing a decision: {n}")
 
+        # Drift one-liner from the single drift source (wf drift), so the session is told at the top when
+        # the work state has slipped. Fails open: any error here injects no drift line and never blocks.
+        try:
+            import subprocess
+            wf = os.path.join(_HERE, "..", "scripts", "wf")
+            res = subprocess.run([sys.executable, wf, "drift", "--json"],
+                                 capture_output=True, text=True, timeout=20)
+            findings = json.loads(res.stdout or "[]")
+            if findings:
+                highs = sum(1 for f in findings if f.get("severity") == "high")
+                suffix = f", {highs} high" if highs else ""
+                lines.append(f"  drift: {len(findings)} finding(s){suffix} (run: wf drift)")
+        except Exception:
+            pass
+
         lines.append("Resume a task's full context (criteria, evidence, reviews) with: wf pack <id>")
         text = "\n".join(lines)
     except Exception:

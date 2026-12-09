@@ -30,7 +30,9 @@ WORKSTATE_LABELS = wfschema.labels()
 
 
 def _now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    # Millisecond precision so two Reviews recorded close together still order, which the DONE gate
+    # relies on to pick a reviewer's latest verdict. parse_iso in wfgate reads the fractional seconds.
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
 def _uid(prefix):
@@ -99,10 +101,15 @@ def _fetch_children(task_id, label, rel, extra_cols=""):
 
 
 def _fetch_reviews(task_id):
+    # r.at is required: the DONE gate reduces each reviewer to their LATEST verdict, so a pass superseded
+    # by a later fail does not count. Drop r.at here and the gate cannot order verdicts and would guess
+    # from row order. ORDER BY makes the rows deterministic; the gate also fails closed when a reviewer
+    # has several verdicts that cannot be ordered.
     ok, out = nl.cypher(
         "MATCH (r:Review)-[:OF]->(t:Task {product:$product, id:$id}) "
         "RETURN r.id AS id, r.verdict AS verdict, r.reviewer AS reviewer, "
-        "coalesce(r.implementerModel,'') AS implementerModel", {"id": task_id})
+        "coalesce(r.implementerModel,'') AS implementerModel, coalesce(r.at,'') AS at "
+        "ORDER BY r.at, r.id", {"id": task_id})
     return nl.rows(out) if ok else []
 
 
@@ -521,6 +528,49 @@ def cmd_release_readiness(args):
     return 1
 
 
+def _gather_drift():
+    """Fetch the work-state rows drift needs across the product read set and return
+    wfgate.drift_findings over them. The ages are computed here so the gate stays pure."""
+    ok, out = nl.cypher("MATCH (t:Task) WHERE t.product IN $products "
+                        "OPTIONAL MATCH (t)-[:HAS_CRITERION]->(c:AcceptanceCriterion) "
+                        "RETURN t.id AS id, t.state AS state, count(c) AS criteriaCount")
+    tasks = nl.rows(out) if ok else []
+    ok, out = nl.cypher("MATCH (e:Escalation) WHERE e.product IN $products "
+                        "RETURN e.id AS id, coalesce(e.taskId,'') AS taskId, "
+                        "coalesce(toString(e.resolved),'false') AS resolved, "
+                        "coalesce(e.resolvedBy,'') AS resolvedBy, coalesce(e.at,'') AS at")
+    escalations = nl.rows(out) if ok else []
+    for e in escalations:
+        e["ageHours"] = wfgate.age_hours(e.get("at"))
+    ok, out = nl.cypher("MATCH (r:Review)-[:OF]->(t:Task) WHERE r.product IN $products "
+                        "RETURN t.id AS taskId, r.verdict AS verdict, r.reviewer AS reviewer, "
+                        "coalesce(r.at,'') AS at")
+    reviews = nl.rows(out) if ok else []
+    return wfgate.drift_findings(tasks, escalations, reviews, approver=_approver())
+
+
+_DRIFT_UNSEEN = ("context use, usage-pool burn, compaction count, scope negotiation, a lead's topic "
+                 "span, session duration and a model or effort mismatch are live-runtime signals the "
+                 "graph cannot see; they are left to the live hook, not reported as clean here")
+
+
+def cmd_drift(args):
+    """Report work-state drift the graph can see, most severe first. Exits 2 when a high-severity finding
+    exists so a hook or a CI step can act; 0 when clean or only advisory."""
+    if not _require_container():
+        return 1
+    findings = _gather_drift()
+    if args.json:
+        print(json.dumps(findings, indent=2))
+    elif not findings:
+        print("no drift.")
+    else:
+        for f in findings:
+            print(f"  [{f['severity']:<6}] {f['code']}: {f['message']}")
+        print(f"\n{len(findings)} drift finding(s). Note: {_DRIFT_UNSEEN}.")
+    return wfgate.drift_exit_code(findings)
+
+
 def cmd_status(args):
     if not _require_container():
         return 1
@@ -540,6 +590,13 @@ def cmd_status(args):
         n = nl.scalar(out)
         if n and n != "0":
             print(f"  open escalations: {n}")
+    findings = _gather_drift()
+    if findings:
+        highs = sum(1 for f in findings if f.get("severity") == "high")
+        suffix = f", {highs} high" if highs else ""
+        print(f"  drift: {len(findings)} finding(s){suffix} (run: wf drift)")
+    else:
+        print("  drift: none")
     return 0
 
 
@@ -787,6 +844,10 @@ def main():
     rr.set_defaults(func=cmd_release_readiness)
 
     sub.add_parser("status", help="work-state dashboard for this product").set_defaults(func=cmd_status)
+
+    dr = sub.add_parser("drift", help="report work-state drift (exit 2 if a high-severity finding exists)")
+    dr.add_argument("--json", action="store_true", help="machine-readable findings")
+    dr.set_defaults(func=cmd_drift)
 
     ex = sub.add_parser("export", help="export this product's work-state to JSON (its backup)")
     ex.add_argument("--out")
