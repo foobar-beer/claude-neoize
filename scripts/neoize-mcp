@@ -68,6 +68,7 @@ DEFAULT_PROTOCOL = "2025-06-18"
 
 _HERE = os.path.dirname(os.path.abspath(__file__))     # the plugin's scripts/ dir
 _CLI = os.path.join(_HERE, "neoize")                   # the bundled CLI the control tools reuse
+_WF = os.path.join(_HERE, "wf")                        # the work-state CLI the wf_* tools reuse
 
 # A read query must not carry any of these write clauses. Word-boundary matched, case-insensitive.
 WRITE_CLAUSE = re.compile(
@@ -225,6 +226,10 @@ def _cli(*sub, timeout=600):
     return _run([sys.executable, _CLI, *sub], timeout=timeout)
 
 
+def _wf(*sub, timeout=120):
+    return _run([sys.executable, _WF, *sub], timeout=timeout)
+
+
 def tool_graph_status(args):
     return _cli("status", timeout=60)
 
@@ -305,6 +310,134 @@ def tool_apply(args):
     current'. Set no_prune to keep graph lessons that are absent from the files."""
     args = args or {}
     return _cli("apply", *(["--no-prune"] if args.get("no_prune") else []), timeout=1800)
+
+
+# ------------------------------------------------------------------------- work-state tools (wf CLI)
+def tool_wf_status(args):
+    return _wf("status", timeout=60)
+
+
+def tool_wf_open(args):
+    a = args or {}
+    return _wf("open", *(["--stream", a["stream"]] if a.get("stream") else []), timeout=60)
+
+
+def tool_wf_pack(args):
+    a = args or {}
+    if not a.get("task"):
+        return False, "wf_pack needs 'task'."
+    return _wf("pack", a["task"], timeout=60)
+
+
+def tool_wf_stream(args):
+    a = args or {}
+    for req in ("id", "title"):
+        if not a.get(req):
+            return False, f"wf_stream needs '{req}'."
+    sub = ["stream", a["id"], "--title", a["title"]]
+    if a.get("status"):
+        sub += ["--status", a["status"]]
+    if a.get("ytEpic"):
+        sub += ["--yt-epic", a["ytEpic"]]
+    return _wf(*sub)
+
+
+def tool_wf_task(args):
+    a = args or {}
+    for req in ("id", "stream", "title"):
+        if not a.get(req):
+            return False, f"wf_task needs '{req}'."
+    sub = ["task", a["id"], "--stream", a["stream"], "--title", a["title"]]
+    if a.get("yt"):
+        sub += ["--yt", a["yt"]]
+    if a.get("highRisk"):
+        sub += ["--high-risk"]
+    return _wf(*sub)
+
+
+def tool_wf_criterion(args):
+    a = args or {}
+    for req in ("task", "text", "kind"):
+        if not a.get(req):
+            return False, f"wf_criterion needs '{req}'."
+    sub = ["criterion", "--task", a["task"], "--text", a["text"], "--kind", a["kind"]]
+    if a.get("id"):
+        sub += ["--id", a["id"]]
+    return _wf(*sub)
+
+
+def tool_wf_evidence(args):
+    a = args or {}
+    for req in ("task", "kind", "ref"):
+        if not a.get(req):
+            return False, f"wf_evidence needs '{req}'."
+    sub = ["evidence", "--task", a["task"], "--kind", a["kind"], "--ref", a["ref"]]
+    if a.get("criterion"):
+        sub += ["--criterion", a["criterion"]]
+    if a.get("by"):
+        sub += ["--by", a["by"]]
+    if a.get("id"):
+        sub += ["--id", a["id"]]
+    return _wf(*sub)
+
+
+def tool_wf_review(args):
+    a = args or {}
+    for req in ("task", "reviewer", "verdict"):
+        if not a.get(req):
+            return False, f"wf_review needs '{req}'."
+    sub = ["review", "--task", a["task"], "--reviewer", a["reviewer"], "--verdict", a["verdict"]]
+    if a.get("implementer"):
+        sub += ["--implementer", a["implementer"]]
+    if a.get("findings"):
+        sub += ["--findings", a["findings"]]
+    if a.get("id"):
+        sub += ["--id", a["id"]]
+    return _wf(*sub)
+
+
+def tool_wf_start(args):
+    a = args or {}
+    if not a.get("task"):
+        return False, "wf_start needs 'task'."
+    return _wf("start", a["task"])
+
+
+def tool_wf_submit(args):
+    a = args or {}
+    if not a.get("task"):
+        return False, "wf_submit needs 'task'."
+    return _wf("submit", a["task"])
+
+
+def tool_wf_escalate(args):
+    a = args or {}
+    if not a.get("reason"):
+        return False, "wf_escalate needs 'reason'."
+    sub = ["escalate", "--reason", a["reason"]]
+    if a.get("task"):
+        sub += ["--task", a["task"]]
+    if a.get("stream"):
+        sub += ["--stream", a["stream"]]
+    if a.get("by"):
+        sub += ["--by", a["by"]]
+    return _wf(*sub)
+
+
+def tool_wf_done(args):
+    a = args or {}
+    if not a.get("task") or not a.get("diffFile"):
+        return False, ("wf_done needs 'task' and 'diffFile' (the task's change as a unified diff; "
+                       "an empty file for a no-code task).")
+    return _wf("done", a["task"], "--diff-file", a["diffFile"])
+
+
+def tool_wf_defer(args):
+    a = args or {}
+    for req in ("task", "reason", "approvedBy"):
+        if not a.get(req):
+            return False, f"wf_defer needs '{req}'."
+    return _wf("defer", a["task"], "--reason", a["reason"], "--approved-by", a["approvedBy"])
 
 
 TOOLS = [
@@ -460,6 +593,71 @@ TOOLS = [
             "type": "object",
             "properties": {"no_prune": {"type": "boolean", "description": "Keep graph lessons absent from the files (default prunes both the project and shared layers)."}}
         }
+    },
+    {
+        "name": "wf_status",
+        "description": "Work-state dashboard for this product: task counts by state and open escalations.",
+        "inputSchema": {"type": "object", "properties": {}}
+    },
+    {
+        "name": "wf_open",
+        "description": "List open tasks (not DONE or DEFERRED), optionally for one stream.",
+        "inputSchema": {"type": "object", "properties": {"stream": {"type": "string"}}}
+    },
+    {
+        "name": "wf_pack",
+        "description": "Context pack to resume a task: its state, acceptance criteria with evidence coverage, dependencies and reviews.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}
+    },
+    {
+        "name": "wf_stream",
+        "description": "MUTATING. Create or update a Stream (a coherent body of work).",
+        "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "title": {"type": "string"}, "status": {"type": "string", "enum": ["open", "closed"]}, "ytEpic": {"type": "string"}}, "required": ["id", "title"]}
+    },
+    {
+        "name": "wf_task",
+        "description": "MUTATING. Create a Task (state TODO) in a stream. yt links the YouTrack issue, the tracker of record.",
+        "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}, "stream": {"type": "string"}, "title": {"type": "string"}, "yt": {"type": "string"}, "highRisk": {"type": "boolean"}}, "required": ["id", "stream", "title"]}
+    },
+    {
+        "name": "wf_criterion",
+        "description": "MUTATING. Add an acceptance criterion to a task.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "text": {"type": "string"}, "kind": {"type": "string", "enum": ["test", "artifact", "review", "manual"]}, "id": {"type": "string"}}, "required": ["task", "text", "kind"]}
+    },
+    {
+        "name": "wf_evidence",
+        "description": "MUTATING. Record evidence, optionally satisfying a criterion: a command+exit, artifact path, diff sha or test result.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "criterion": {"type": "string"}, "kind": {"type": "string", "enum": ["command", "artifact", "diff", "test", "manual"]}, "ref": {"type": "string"}, "by": {"type": "string"}, "id": {"type": "string"}}, "required": ["task", "kind", "ref"]}
+    },
+    {
+        "name": "wf_review",
+        "description": "MUTATING. Record a review verdict. Set implementer so the DONE gate can require a different reviewing model.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "reviewer": {"type": "string"}, "verdict": {"type": "string", "enum": ["pass", "fail", "needs-changes"]}, "implementer": {"type": "string"}, "findings": {"type": "string"}, "id": {"type": "string"}}, "required": ["task", "reviewer", "verdict"]}
+    },
+    {
+        "name": "wf_start",
+        "description": "MUTATING. Move a task TODO -> IN_PROGRESS.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}
+    },
+    {
+        "name": "wf_submit",
+        "description": "MUTATING. Move a task IN_PROGRESS -> IN_REVIEW.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]}
+    },
+    {
+        "name": "wf_escalate",
+        "description": "MUTATING. Raise an Escalation for the configured deferral approver (the human owner), the only one who can approve a deferral.",
+        "inputSchema": {"type": "object", "properties": {"reason": {"type": "string"}, "task": {"type": "string"}, "stream": {"type": "string"}, "by": {"type": "string"}}, "required": ["reason"]}
+    },
+    {
+        "name": "wf_done",
+        "description": "GATE. Mark a task DONE only if every acceptance criterion has evidence, a passing review by a different model exists, and the diff scan is clean. diffFile is the task's change as a unified diff (an empty file for a no-code task). Refuses and writes nothing otherwise.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "diffFile": {"type": "string"}}, "required": ["task", "diffFile"]}
+    },
+    {
+        "name": "wf_defer",
+        "description": "GATE. Defer a task. Refuses unless a resolved Escalation approved by the configured approver exists and approvedBy matches it. No agent can self-approve.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "reason": {"type": "string"}, "approvedBy": {"type": "string"}}, "required": ["task", "reason", "approvedBy"]}
     }
 ]
 
@@ -479,6 +677,19 @@ DISPATCH = {
     "promote_lessons": tool_promote,
     "load_shared": tool_load_shared,
     "apply": tool_apply,
+    "wf_status": tool_wf_status,
+    "wf_open": tool_wf_open,
+    "wf_pack": tool_wf_pack,
+    "wf_stream": tool_wf_stream,
+    "wf_task": tool_wf_task,
+    "wf_criterion": tool_wf_criterion,
+    "wf_evidence": tool_wf_evidence,
+    "wf_review": tool_wf_review,
+    "wf_start": tool_wf_start,
+    "wf_submit": tool_wf_submit,
+    "wf_escalate": tool_wf_escalate,
+    "wf_done": tool_wf_done,
+    "wf_defer": tool_wf_defer,
 }
 
 

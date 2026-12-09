@@ -1,0 +1,809 @@
+#!/usr/bin/env python3
+"""
+wf - the work-state CLI for the agent operating model. Streams, Tasks and the evidence that a Task is
+genuinely done live in the same per-product graph as the knowledge layer, keyed {product, id}. This CLI is
+the ONLY sanctioned writer of the work-state labels: the DONE and DEFERRED transitions happen only here,
+behind the gates in wfgate, so "done" is a checked state rather than a self-report. YouTrack stays the
+tracker of record; a Task carries its ytIssue.
+
+Connection and product scoping come from neoizelib (the same docker-exec cypher-shell path the rest of the
+plugin uses). Object shapes and the state machine come from templates/workstate.schema.json via wfschema.
+The gate decisions come from wfgate. No credential is ever printed.
+
+Run `wf <command> -h` for a command's options. `wf migrate` once per server creates the constraints.
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import uuid
+from datetime import datetime
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+import neoizelib as nl      # noqa: E402
+import wfschema             # noqa: E402
+import wfgate               # noqa: E402
+
+WORKSTATE_LABELS = wfschema.labels()
+
+
+def _now():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _uid(prefix):
+    return f"{prefix}-{uuid.uuid4().hex[:8]}"
+
+
+def _die(msg, code=1):
+    print(f"wf: {msg}", file=sys.stderr)
+    return code
+
+
+def _ok(ok, out):
+    if not ok:
+        print(f"wf: graph error: {out}", file=sys.stderr)
+    return ok
+
+
+# --------------------------------------------------------------------------- low-level graph helpers
+def _merge_node(label, node_id, props):
+    """Validate against the schema then MERGE the node on {product, id}, setting props. product is bound by
+    neoizelib; id is the key. Returns (ok, message)."""
+    obj = dict(props)
+    obj["id"] = node_id
+    obj["product"] = nl.product()
+    problems = wfschema.validate(label, obj)
+    if problems:
+        return False, f"invalid {label}: " + "; ".join(problems)
+    setprops = {k: v for k, v in props.items() if v is not None}
+    sets = ", ".join(f"n.`{k}` = ${k}" for k in setprops)
+    q = f"MERGE (n:{label} {{product:$product, id:$id}})"
+    if sets:
+        q += f" SET {sets}"
+    q += " RETURN n.id AS id"
+    ok, out = nl.cypher(q, {"id": node_id, **setprops})
+    return ok, out
+
+
+def _merge_rel(from_label, from_id, rel, to_label, to_id):
+    q = (f"MATCH (a:{from_label} {{product:$product, id:$fid}}), "
+         f"(b:{to_label} {{product:$product, id:$tid}}) MERGE (a)-[:{rel}]->(b) RETURN 1")
+    return nl.cypher(q, {"fid": from_id, "tid": to_id})
+
+
+def _node_exists(label, node_id):
+    ok, out = nl.cypher(f"MATCH (n:{label} {{product:$product, id:$id}}) RETURN count(n) AS n",
+                        {"id": node_id})
+    return ok and (nl.scalar(out) not in (None, "0"))
+
+
+def _fetch_task(task_id):
+    ok, out = nl.cypher(
+        "MATCH (t:Task {product:$product, id:$id}) "
+        "RETURN t.id AS id, t.state AS state, t.title AS title, t.streamId AS streamId, "
+        "t.ytIssue AS ytIssue, coalesce(toString(t.highRisk),'') AS highRisk", {"id": task_id})
+    if not ok:
+        return None
+    rs = nl.rows(out)
+    return rs[0] if rs else None
+
+
+def _fetch_children(task_id, label, rel, extra_cols=""):
+    cols = "c.id AS id" + (", " + extra_cols if extra_cols else "")
+    ok, out = nl.cypher(
+        f"MATCH (t:Task {{product:$product, id:$id}})-[:{rel}]->(c:{label}) RETURN {cols}", {"id": task_id})
+    return nl.rows(out) if ok else []
+
+
+def _fetch_reviews(task_id):
+    ok, out = nl.cypher(
+        "MATCH (r:Review)-[:OF]->(t:Task {product:$product, id:$id}) "
+        "RETURN r.id AS id, r.verdict AS verdict, r.reviewer AS reviewer, "
+        "coalesce(r.implementerModel,'') AS implementerModel", {"id": task_id})
+    return nl.rows(out) if ok else []
+
+
+def _fetch_escalations(task_id):
+    ok, out = nl.cypher(
+        "MATCH (e:Escalation {product:$product}) WHERE e.taskId = $id "
+        "RETURN e.id AS id, e.taskId AS taskId, coalesce(toString(e.resolved),'false') AS resolved, "
+        "coalesce(e.resolvedBy,'') AS resolvedBy, e.reason AS reason", {"id": task_id})
+    return nl.rows(out) if ok else []
+
+
+def _transition(task_id, to_state):
+    """Move a Task to to_state if the state machine allows it. Returns (ok, message). The DONE and DEFERRED
+    gates are checked by their own commands before this is called."""
+    task = _fetch_task(task_id)
+    if not task:
+        return False, f"no Task '{task_id}' in product '{nl.product()}'"
+    frm = task["state"]
+    if frm == to_state:
+        return True, f"task '{task_id}' already {to_state}"
+    if not wfschema.can_transition(frm, to_state):
+        return False, (f"illegal transition {frm} -> {to_state} for task '{task_id}'. "
+                       f"Allowed from {frm}: {wfschema.TRANSITIONS.get(frm, [])}")
+    ok, out = nl.cypher(
+        "MATCH (t:Task {product:$product, id:$id}) SET t.state=$st, t.updated=$now RETURN t.state AS state",
+        {"id": task_id, "st": to_state, "now": _now()})
+    return ok, (f"task '{task_id}': {frm} -> {to_state}" if ok else out)
+
+
+def _require_container():
+    if not nl.is_running():
+        print(f"wf: Neo4j container '{nl.container()}' is not running. Start it with: neoize up",
+              file=sys.stderr)
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------- migrate (constraints)
+def cmd_migrate(args):
+    """Create the uniqueness constraints that make {product, id} the key for each work-state label. Scoped
+    to the new labels only, so existing knowledge nodes are untouched. Idempotent (IF NOT EXISTS)."""
+    if not _require_container():
+        return 1
+    made, failed = [], []
+    for label in WORKSTATE_LABELS:
+        name = f"wf_{label.lower()}_key"
+        q = (f"CREATE CONSTRAINT {name} IF NOT EXISTS "
+             f"FOR (n:{label}) REQUIRE (n.product, n.id) IS UNIQUE")
+        ok, out = nl.cypher(q)
+        (made if ok else failed).append((label, out))
+    for label, _ in made:
+        print(f"  constraint ok: {label} (product,id) unique")
+    if failed:
+        print(f"\n{len(failed)} constraint(s) FAILED:", file=sys.stderr)
+        for label, out in failed:
+            print(f"  {label}: {out}", file=sys.stderr)
+        return 1
+    print(f"\nmigrate: {len(made)} work-state constraints present for product scoping.")
+    return 0
+
+
+# --------------------------------------------------------------------------- writers
+def cmd_stream(args):
+    if not _require_container():
+        return 1
+    props = {"title": args.title, "status": args.status, "created": _now()}
+    if args.yt_epic:
+        props["ytEpic"] = args.yt_epic
+    if os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        props["prov_session"] = os.environ["CLAUDE_CODE_SESSION_ID"]
+    ok, out = _merge_node("Stream", args.id, props)
+    if not _ok(ok, out):
+        return 1
+    print(f"stream '{args.id}' ({args.status}): {args.title}")
+    return 0
+
+
+def cmd_task(args):
+    if not _require_container():
+        return 1
+    if not _node_exists("Stream", args.stream):
+        print(f"wf: warning: stream '{args.stream}' does not exist yet; create it with `wf stream`.",
+              file=sys.stderr)
+    props = {"streamId": args.stream, "title": args.title, "state": "TODO",
+             "created": _now(), "updated": _now()}
+    if args.yt:
+        props["ytIssue"] = args.yt
+    if args.high_risk:
+        props["highRisk"] = True
+    if os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        props["prov_session"] = os.environ["CLAUDE_CODE_SESSION_ID"]
+    ok, out = _merge_node("Task", args.id, props)
+    if not _ok(ok, out):
+        return 1
+    _merge_rel("Stream", args.stream, "HAS_TASK", "Task", args.id)
+    yt = f" [{args.yt}]" if args.yt else ""
+    print(f"task '{args.id}' TODO in stream '{args.stream}'{yt}: {args.title}")
+    return 0
+
+
+def cmd_criterion(args):
+    if not _require_container():
+        return 1
+    if not _node_exists("Task", args.task):
+        return _die(f"no Task '{args.task}'")
+    cid = args.id or _uid("ac")
+    props = {"taskId": args.task, "text": args.text, "kind": args.kind}
+    ok, out = _merge_node("AcceptanceCriterion", cid, props)
+    if not _ok(ok, out):
+        return 1
+    _merge_rel("Task", args.task, "HAS_CRITERION", "AcceptanceCriterion", cid)
+    print(f"criterion '{cid}' ({args.kind}) on task '{args.task}': {args.text}")
+    return 0
+
+
+def cmd_evidence(args):
+    if not _require_container():
+        return 1
+    if not _node_exists("Task", args.task):
+        return _die(f"no Task '{args.task}'")
+    if args.criterion and not _node_exists("AcceptanceCriterion", args.criterion):
+        return _die(f"no AcceptanceCriterion '{args.criterion}'")
+    eid = args.id or _uid("ev")
+    props = {"taskId": args.task, "kind": args.kind, "ref": args.ref, "at": _now()}
+    if args.criterion:
+        props["criterionId"] = args.criterion
+    if args.by:
+        props["producedBy"] = args.by
+    ok, out = _merge_node("Evidence", eid, props)
+    if not _ok(ok, out):
+        return 1
+    _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", eid)
+    if args.criterion:
+        _merge_rel("Evidence", eid, "SATISFIES", "AcceptanceCriterion", args.criterion)
+    tgt = f" -> criterion '{args.criterion}'" if args.criterion else ""
+    print(f"evidence '{eid}' ({args.kind}) on task '{args.task}'{tgt}")
+    return 0
+
+
+def cmd_review(args):
+    if not _require_container():
+        return 1
+    if not _node_exists("Task", args.task):
+        return _die(f"no Task '{args.task}'")
+    rid = args.id or _uid("rev")
+    props = {"taskId": args.task, "reviewer": args.reviewer, "verdict": args.verdict, "at": _now()}
+    if args.implementer:
+        props["implementerModel"] = args.implementer
+    if args.findings:
+        props["findings"] = args.findings
+    ok, out = _merge_node("Review", rid, props)
+    if not _ok(ok, out):
+        return 1
+    _merge_rel("Review", rid, "OF", "Task", args.task)
+    same = (args.implementer and args.reviewer == args.implementer)
+    warn = "  (warning: reviewer is the same model as the implementer)" if same else ""
+    print(f"review '{rid}' {args.verdict} by {args.reviewer} on task '{args.task}'{warn}")
+    return 0
+
+
+def cmd_start(args):
+    if not _require_container():
+        return 1
+    ok, msg = _transition(args.task, "IN_PROGRESS")
+    print(msg if ok else "", end="")
+    return 0 if ok else _die(msg)
+
+
+def cmd_submit(args):
+    if not _require_container():
+        return 1
+    ok, msg = _transition(args.task, "IN_REVIEW")
+    return (print(msg) or 0) if ok else _die(msg)
+
+
+def cmd_block(args):
+    if not _require_container():
+        return 1
+    if not _node_exists("Task", args.task):
+        return _die(f"no Task '{args.task}'")
+    bid = _uid("blk")
+    ok, out = _merge_node("Blocker", bid, {"taskId": args.task, "reason": args.reason, "at": _now()})
+    if not _ok(ok, out):
+        return 1
+    _merge_rel("Task", args.task, "BLOCKED_BY", "Blocker", bid)
+    ok, msg = _transition(args.task, "BLOCKED")
+    return (print(f"task '{args.task}' BLOCKED: {args.reason}") or 0) if ok else _die(msg)
+
+
+def cmd_unblock(args):
+    if not _require_container():
+        return 1
+    nl.cypher("MATCH (t:Task {product:$product, id:$id})-[:BLOCKED_BY]->(b:Blocker) "
+              "WHERE b.clearedAt IS NULL SET b.clearedAt=$now",
+              {"id": args.task, "now": _now()})
+    ok, msg = _transition(args.task, "IN_PROGRESS")
+    return (print(f"task '{args.task}' unblocked -> IN_PROGRESS") or 0) if ok else _die(msg)
+
+
+def _approver():
+    """Who may approve a deferral: the human owner of this machine or project, never an agent. Configurable
+    so the plugin is not tied to one person: NEOIZE_APPROVER wins, else project.json "approver", else the
+    schema's generic default. Set NEOIZE_APPROVER to your own handle to personalise it."""
+    return (os.environ.get("NEOIZE_APPROVER")
+            or nl.project_json().get("approver")
+            or wfschema.DEFERRAL_APPROVER)
+
+
+def cmd_escalate(args):
+    if not _require_container():
+        return 1
+    eid = args.id or _uid("esc")
+    raised = args.by or os.environ.get("NEOIZE_ROLE") or "agent"
+    props = {"reason": args.reason, "raisedBy": raised, "resolved": False, "at": _now()}
+    if args.task:
+        props["taskId"] = args.task
+    if args.stream:
+        props["streamId"] = args.stream
+    ok, out = _merge_node("Escalation", eid, props)
+    if not _ok(ok, out):
+        return 1
+    if args.task and _node_exists("Task", args.task):
+        _merge_rel("Escalation", eid, "OF_TASK", "Task", args.task)
+    print(f"escalation '{eid}' raised by {raised}: {args.reason}")
+    print(f"  {_approver()} resolves it with: wf resolve-escalation {eid} --by {_approver()}")
+    return 0
+
+
+def cmd_resolve_escalation(args):
+    if not _require_container():
+        return 1
+    if not _node_exists("Escalation", args.id):
+        return _die(f"no Escalation '{args.id}'")
+    ok, out = nl.cypher("MATCH (e:Escalation {product:$product, id:$id}) "
+                        "SET e.resolved=true, e.resolvedBy=$by, e.at=$now RETURN e.id AS id",
+                        {"id": args.id, "by": args.by, "now": _now()})
+    if not _ok(ok, out):
+        return 1
+    print(f"escalation '{args.id}' resolved by {args.by}")
+    return 0
+
+
+def cmd_defer(args):
+    if not _require_container():
+        return 1
+    task = _fetch_task(args.task)
+    if not task:
+        return _die(f"no Task '{args.task}'")
+    escalations = _fetch_escalations(args.task)
+    reasons = wfgate.defer_blockers(args.task, escalations, args.approved_by, _approver())
+    if reasons:
+        print(f"wf: REFUSED to defer task '{args.task}':", file=sys.stderr)
+        for r in reasons:
+            print(f"  - {r}", file=sys.stderr)
+        return 1
+    did = _uid("def")
+    ok, out = _merge_node("Deferral", did,
+                          {"taskId": args.task, "reason": args.reason,
+                           "approvedBy": args.approved_by, "at": _now()})
+    if not _ok(ok, out):
+        return 1
+    _merge_rel("Deferral", did, "OF", "Task", args.task)
+    ok, msg = _transition(args.task, "DEFERRED")
+    return (print(f"task '{args.task}' DEFERRED (approved by {args.approved_by})") or 0) if ok else _die(msg)
+
+
+def cmd_scan_diff(args):
+    if args.file and args.file != "-":
+        with open(args.file, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    else:
+        text = sys.stdin.read()
+    findings = wfgate.scan_diff(text)
+    if not findings:
+        print("diff scan: clean (0 provisional-work markers in added lines)")
+        return 0
+    print(f"diff scan: {len(findings)} marker(s) in added lines:", file=sys.stderr)
+    for marker, line_no, text_line in findings:
+        print(f"  line {line_no}: {marker}  |  {text_line}", file=sys.stderr)
+    return 1
+
+
+def cmd_done(args):
+    if not _require_container():
+        return 1
+    task = _fetch_task(args.task)
+    if not task:
+        return _die(f"no Task '{args.task}'")
+
+    # The diff scan is a required floor: pass the task's change as a unified diff (an empty file is fine for
+    # a task with no code change). A dirty diff refuses DONE and records nothing.
+    with open(args.diff_file, encoding="utf-8", errors="replace") as fh:
+        diff_text = fh.read()
+    diff_findings = wfgate.scan_diff(diff_text)
+
+    criteria = _fetch_children(args.task, "AcceptanceCriterion", "HAS_CRITERION", "c.text AS text, c.kind AS kind")
+    evidence = _fetch_children(args.task, "Evidence", "HAS_EVIDENCE",
+                               "coalesce(c.criterionId,'') AS criterionId, c.kind AS kind")
+    reviews = _fetch_reviews(args.task)
+
+    reasons = []
+    if diff_findings:
+        reasons.append(f"diff scan found {len(diff_findings)} provisional-work marker(s): "
+                       + ", ".join(sorted({m for m, _, _ in diff_findings})))
+    reasons += wfgate.done_blockers(task, criteria, evidence, reviews)
+
+    if reasons:
+        print(f"wf: REFUSED to mark task '{args.task}' DONE. Unmet requirements:", file=sys.stderr)
+        for r in reasons:
+            print(f"  - {r}", file=sys.stderr)
+        print("Nothing was written. Address each item, then re-run.", file=sys.stderr)
+        return 1
+
+    # Clean: record the diff scan as evidence, then flip to DONE.
+    eid = _uid("ev")
+    _merge_node("Evidence", eid, {"taskId": args.task, "kind": "diff",
+                                  "ref": f"clean diff scan of {os.path.basename(args.diff_file)}", "at": _now()})
+    _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", eid)
+    ok, msg = _transition(args.task, "DONE")
+    if not ok:
+        return _die(msg)
+    print(f"task '{args.task}' DONE. {len(criteria)} criteria satisfied, "
+          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), diff clean.")
+    return 0
+
+
+# --------------------------------------------------------------------------- readers
+def cmd_open(args):
+    if not _require_container():
+        return 1
+    if args.stream:
+        q = ("MATCH (s:Stream {product:$product, id:$sid})-[:HAS_TASK]->(t:Task) "
+             "WHERE NOT t.state IN ['DONE','DEFERRED'] "
+             "RETURN t.id AS id, t.state AS state, coalesce(t.ytIssue,'') AS yt, t.title AS title "
+             "ORDER BY t.state")
+        ok, out = nl.cypher(q, {"sid": args.stream})
+    else:
+        q = ("MATCH (t:Task) WHERE t.product IN $products AND NOT t.state IN ['DONE','DEFERRED'] "
+             "RETURN t.id AS id, t.state AS state, coalesce(t.ytIssue,'') AS yt, t.title AS title "
+             "ORDER BY t.state")
+        ok, out = nl.cypher(q)
+    if not _ok(ok, out):
+        return 1
+    rs = nl.rows(out)
+    if not rs:
+        print("no open tasks.")
+        return 0
+    for r in rs:
+        yt = f" [{r['yt']}]" if r.get("yt") else ""
+        print(f"  {r['state']:<12} {r['id']}{yt}  {r['title']}")
+    return 0
+
+
+def cmd_pack(args):
+    """The context pack for resuming a task: its state, acceptance criteria with evidence coverage,
+    dependencies, blockers and reviews. The knowledge pack (lessons for the code in play) is the separate
+    by-operation and by-topic query; the SessionStart hook combines the two."""
+    if not _require_container():
+        return 1
+    task = _fetch_task(args.task)
+    if not task:
+        return _die(f"no Task '{args.task}'")
+    print(f"TASK {task['id']}  [{task['state']}]  {task['title']}")
+    if task.get("ytIssue"):
+        print(f"  YouTrack: {task['ytIssue']}")
+    print(f"  stream: {task['streamId']}")
+
+    criteria = _fetch_children(args.task, "AcceptanceCriterion", "HAS_CRITERION", "c.text AS text, c.kind AS kind")
+    evidence = _fetch_children(args.task, "Evidence", "HAS_EVIDENCE", "coalesce(c.criterionId,'') AS criterionId")
+    satisfied = {e.get("criterionId") for e in evidence if e.get("criterionId")}
+    print(f"\n  acceptance criteria ({len(criteria)}):")
+    for c in criteria:
+        mark = "OK " if c["id"] in satisfied else "   "
+        print(f"    [{mark}] {c['id']} ({c.get('kind')}): {c.get('text')}")
+
+    ok, out = nl.cypher("MATCH (t:Task {product:$product, id:$id})-[:DEPENDS_ON]->(d:Task) "
+                        "RETURN d.id AS id, d.state AS state, d.title AS title", {"id": args.task})
+    deps = nl.rows(out) if ok else []
+    if deps:
+        print(f"\n  depends on ({len(deps)}):")
+        for d in deps:
+            print(f"    {d['state']:<12} {d['id']}  {d['title']}")
+
+    reviews = _fetch_reviews(args.task)
+    if reviews:
+        print(f"\n  reviews ({len(reviews)}):")
+        for r in reviews:
+            print(f"    {r['verdict']:<13} by {r['reviewer']}")
+    return 0
+
+
+def cmd_release_readiness(args):
+    """List what is NOT ready in a stream: tasks that are not DONE or an approved DEFERRED, plus open
+    escalations. Exit 0 when ready, 1 when not, so a release gate can use the exit code."""
+    if not _require_container():
+        return 1
+    q = ("MATCH (s:Stream {product:$product, id:$sid})-[:HAS_TASK]->(t:Task) "
+         "WHERE NOT t.state IN ['DONE','DEFERRED'] "
+         "RETURN t.id AS id, t.state AS state, t.title AS title ORDER BY t.state")
+    ok, out = nl.cypher(q, {"sid": args.stream})
+    if not _ok(ok, out):
+        return 1
+    not_done = nl.rows(out)
+    ok, out = nl.cypher("MATCH (e:Escalation {product:$product}) "
+                        "WHERE coalesce(e.resolved,false) = false AND e.streamId = $sid "
+                        "RETURN e.id AS id, e.reason AS reason", {"sid": args.stream})
+    open_esc = nl.rows(out) if ok else []
+    if not not_done and not open_esc:
+        print(f"stream '{args.stream}': READY. Every task is DONE or an approved deferral, no open escalations.")
+        return 0
+    print(f"stream '{args.stream}': NOT READY.", file=sys.stderr)
+    for t in not_done:
+        print(f"  task {t['id']} is {t['state']}: {t['title']}", file=sys.stderr)
+    for e in open_esc:
+        print(f"  open escalation {e['id']}: {e['reason']}", file=sys.stderr)
+    return 1
+
+
+def cmd_status(args):
+    if not _require_container():
+        return 1
+    print(f"work-state for product '{nl.product()}' (reads {nl.read_products()}):")
+    ok, out = nl.cypher("MATCH (t:Task) WHERE t.product IN $products "
+                        "RETURN t.state AS state, count(*) AS n ORDER BY state")
+    if _ok(ok, out):
+        rs = nl.rows(out)
+        if rs:
+            for r in rs:
+                print(f"  {r['state']:<12} {r['n']}")
+        else:
+            print("  (no tasks yet)")
+    ok, out = nl.cypher("MATCH (e:Escalation) WHERE e.product IN $products AND coalesce(e.resolved,false)=false "
+                        "RETURN count(*) AS n")
+    if _ok(ok, out):
+        n = nl.scalar(out)
+        if n and n != "0":
+            print(f"  open escalations: {n}")
+    return 0
+
+
+def _home_repo():
+    """The git-backed neoize home that holds this product's work-state snapshots: the global `~/.neoize`
+    in global mode, else the project's own `.neoize` (its dev-toolbox). Both track `workstate/` and sync by
+    commit and push, the same discipline the lesson layer already uses."""
+    return nl.shared_dir() if nl.mode() == "global" else nl.neoize_dir()
+
+
+def _workstate_dir():
+    d = os.path.join(_home_repo(), "workstate")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def _export_workstate(out=None):
+    """Dump this product's work-state nodes to JSON. The knowledge layer is a projection of files and
+    rebuilds anywhere; work-state lives only in the graph, so this snapshot is its only backup. Returns
+    (count, path). A per-node property dump (cypher-shell cannot round-trip map values, so keys are
+    unwound into scalar rows)."""
+    data = {"product": nl.product(), "exportedAt": _now(), "nodes": {}}
+    for label in WORKSTATE_LABELS:
+        ok, out_text = nl.cypher(f"MATCH (n:{label}) WHERE n.product=$product RETURN n.id AS id")
+        ids = [r["id"] for r in (nl.rows(out_text) if ok else [])]
+        items = []
+        for nid in ids:
+            ok2, out2 = nl.cypher(
+                f"MATCH (n:{label} {{product:$product, id:$id}}) "
+                "UNWIND keys(n) AS k RETURN k AS k, toString(n[k]) AS v", {"id": nid})
+            items.append({r["k"]: r["v"] for r in (nl.rows(out2) if ok2 else [])})
+        if items:
+            data["nodes"][label] = items
+    # One stable file per product, overwritten each export. Git history is the time dimension and gives a
+    # clean diff of what changed in the graph between backups; timestamped files would only duplicate that.
+    out_path = out or os.path.join(_workstate_dir(), f"{nl.product()}.json")
+    os.makedirs(os.path.dirname(out_path), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2, ensure_ascii=False)
+    return sum(len(v) for v in data["nodes"].values()), out_path
+
+
+def cmd_export(args):
+    """Export this product's work-state to JSON (its only backup). Writes into the home repo's workstate/
+    by default, so a later `wf backup` or the project's normal push carries it off the machine."""
+    if not _require_container():
+        return 1
+    total, out_path = _export_workstate(args.out)
+    print(f"exported {total} work-state node(s) for product '{nl.product()}' to {out_path}")
+    return 0
+
+
+def cmd_backup(args):
+    """Export work-state, then commit and push the neoize home so the graph-only data is backed up off the
+    machine. In global mode this auto-pushes `~/.neoize` (a data repo, synced directly like a dev-toolbox).
+    In project mode the export lands in the project's .neoize/workstate and rides the toolbox's own push,
+    which is not triggered here (a product repo is never auto-pushed)."""
+    if not _require_container():
+        return 1
+    total, out_path = _export_workstate(args.out)
+    print(f"exported {total} work-state node(s) to {out_path}")
+    base = _home_repo()
+    if not os.path.isdir(os.path.join(base, ".git")):
+        print(f"wf: {base} is not a git repo, so the snapshot is written but not pushed. "
+              f"Back the global home with its own private repo, a project with its dev-toolbox.", file=sys.stderr)
+        return 0
+    if nl.mode() != "global":
+        print(f"wf: snapshot written under {base}/workstate. Commit and push it with the project's "
+              f"dev-toolbox; wf backup auto-pushes only the global home.", file=sys.stderr)
+        return 0
+
+    def g(*a):
+        return subprocess.run(["git", "-C", base, *a], capture_output=True, text=True)
+
+    g("add", "-A")
+    if not g("status", "--porcelain").stdout.strip():
+        print("wf backup: nothing changed, the global neoize home is already in sync.")
+        return 0
+    c = g("commit", "-m", f"Backup neoize home: work-state and shared layer, {_now()}")
+    if c.returncode != 0:
+        return _die("commit failed: " + (c.stderr or c.stdout).strip())
+    p = g("push")
+    if p.returncode != 0:
+        return _die("push failed (snapshot is committed locally): " + (p.stderr or p.stdout).strip())
+    print(f"wf backup: committed and pushed the global neoize home ({base}).")
+    return 0
+
+
+# Relationships are not stored in the export; every child carries its parent's id as a property, so they are
+# re-derived from those foreign keys on import. Each is product-scoped and idempotent.
+_REL_DERIVATIONS = [
+    "MATCH (s:Stream),(t:Task) WHERE s.product=$product AND t.product=$product AND t.streamId=s.id MERGE (s)-[:HAS_TASK]->(t)",
+    "MATCH (t:Task),(c:AcceptanceCriterion) WHERE t.product=$product AND c.product=$product AND c.taskId=t.id MERGE (t)-[:HAS_CRITERION]->(c)",
+    "MATCH (t:Task),(e:Evidence) WHERE t.product=$product AND e.product=$product AND e.taskId=t.id MERGE (t)-[:HAS_EVIDENCE]->(e)",
+    "MATCH (e:Evidence),(c:AcceptanceCriterion) WHERE e.product=$product AND c.product=$product AND e.criterionId=c.id MERGE (e)-[:SATISFIES]->(c)",
+    "MATCH (r:Review),(t:Task) WHERE r.product=$product AND t.product=$product AND r.taskId=t.id MERGE (r)-[:OF]->(t)",
+    "MATCH (d:Deferral),(t:Task) WHERE d.product=$product AND t.product=$product AND d.taskId=t.id MERGE (d)-[:OF]->(t)",
+    "MATCH (t:Task),(b:Blocker) WHERE t.product=$product AND b.product=$product AND b.taskId=t.id MERGE (t)-[:BLOCKED_BY]->(b)",
+    "MATCH (e:Escalation),(t:Task) WHERE e.product=$product AND t.product=$product AND e.taskId=t.id MERGE (e)-[:OF_TASK]->(t)",
+]
+
+
+def cmd_import(args):
+    """Restore work-state from a JSON export (the companion to backup/export). MERGEs every node for the
+    product, then re-derives relationships from the foreign-key properties. Idempotent: importing onto a
+    graph that already holds the data changes nothing. Values come back as strings (the export stringifies
+    for a clean round-trip), which the read helpers already normalise."""
+    if not _require_container():
+        return 1
+    path = args.file or os.path.join(_workstate_dir(), f"{nl.product()}.json")
+    if not os.path.isfile(path):
+        return _die(f"no export at {path}")
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    src = data.get("product")
+    if src and src != nl.product():
+        return _die(f"export is for product '{src}' but this context is '{nl.product()}'. "
+                    f"Set NEOIZE_PRODUCT to '{src}' before importing.")
+    restored = 0
+    for label, items in (data.get("nodes") or {}).items():
+        if label not in WORKSTATE_LABELS:
+            print(f"wf: skipping unknown label '{label}'", file=sys.stderr)
+            continue
+        for props in items:
+            nid = props.get("id")
+            if not nid:
+                continue
+            setp = {k: v for k, v in props.items() if k not in ("id", "product")}
+            sets = ", ".join(f"n.`{k}` = ${k}" for k in setp)
+            q = f"MERGE (n:{label} {{product:$product, id:$id}})" + (f" SET {sets}" if sets else "") + " RETURN n.id"
+            ok, out = nl.cypher(q, {"id": nid, **setp})
+            if ok:
+                restored += 1
+            else:
+                print(f"wf: failed to restore {label} '{nid}': {out}", file=sys.stderr)
+    for q in _REL_DERIVATIONS:
+        nl.cypher(q)
+    print(f"wf import: restored {restored} node(s) for product '{nl.product()}' from {path}, relationships re-derived.")
+    return 0
+
+
+# --------------------------------------------------------------------------- main
+def main():
+    ap = argparse.ArgumentParser(prog="wf", description="Work-state CLI: streams, tasks, evidence, gates.")
+    sub = ap.add_subparsers(dest="cmd")
+
+    sub.add_parser("migrate", help="create the work-state uniqueness constraints (run once per server)").set_defaults(func=cmd_migrate)
+
+    s = sub.add_parser("stream", help="create or update a Stream")
+    s.add_argument("id")
+    s.add_argument("--title", required=True)
+    s.add_argument("--status", default="open", choices=["open", "closed"])
+    s.add_argument("--yt-epic", dest="yt_epic")
+    s.set_defaults(func=cmd_stream)
+
+    t = sub.add_parser("task", help="create a Task (state TODO)")
+    t.add_argument("id")
+    t.add_argument("--stream", required=True)
+    t.add_argument("--title", required=True)
+    t.add_argument("--yt", help="YouTrack issue id (tracker of record)")
+    t.add_argument("--high-risk", action="store_true", dest="high_risk")
+    t.set_defaults(func=cmd_task)
+
+    c = sub.add_parser("criterion", help="add an acceptance criterion to a task")
+    c.add_argument("--task", required=True)
+    c.add_argument("--text", required=True)
+    c.add_argument("--kind", required=True, choices=["test", "artifact", "review", "manual"])
+    c.add_argument("--id")
+    c.set_defaults(func=cmd_criterion)
+
+    e = sub.add_parser("evidence", help="record evidence, optionally satisfying a criterion")
+    e.add_argument("--task", required=True)
+    e.add_argument("--criterion")
+    e.add_argument("--kind", required=True, choices=["command", "artifact", "diff", "test", "manual"])
+    e.add_argument("--ref", required=True, help="command+exit, artifact path, diff sha, test result")
+    e.add_argument("--by")
+    e.add_argument("--id")
+    e.set_defaults(func=cmd_evidence)
+
+    r = sub.add_parser("review", help="record a review verdict")
+    r.add_argument("--task", required=True)
+    r.add_argument("--reviewer", required=True, help="reviewing model id, or grok")
+    r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes"])
+    r.add_argument("--implementer", help="the model that implemented, so the gate can require a different reviewer")
+    r.add_argument("--findings")
+    r.add_argument("--id")
+    r.set_defaults(func=cmd_review)
+
+    for name, fn, helptext in [("start", cmd_start, "TODO -> IN_PROGRESS"),
+                               ("submit", cmd_submit, "IN_PROGRESS -> IN_REVIEW")]:
+        p = sub.add_parser(name, help=helptext)
+        p.add_argument("task")
+        p.set_defaults(func=fn)
+
+    b = sub.add_parser("block", help="mark a task BLOCKED with a reason")
+    b.add_argument("task")
+    b.add_argument("--reason", required=True)
+    b.set_defaults(func=cmd_block)
+
+    ub = sub.add_parser("unblock", help="clear blockers and move BLOCKED -> IN_PROGRESS")
+    ub.add_argument("task")
+    ub.set_defaults(func=cmd_unblock)
+
+    es = sub.add_parser("escalate", help="raise an Escalation for the deferral approver (the human owner)")
+    es.add_argument("--reason", required=True)
+    es.add_argument("--task")
+    es.add_argument("--stream")
+    es.add_argument("--by")
+    es.add_argument("--id")
+    es.set_defaults(func=cmd_escalate)
+
+    re = sub.add_parser("resolve-escalation", help="mark an Escalation resolved (the approver runs this)")
+    re.add_argument("id")
+    re.add_argument("--by", required=True)
+    re.set_defaults(func=cmd_resolve_escalation)
+
+    df = sub.add_parser("defer", help="defer a task (needs a resolved Escalation approved by the approver)")
+    df.add_argument("task")
+    df.add_argument("--reason", required=True)
+    df.add_argument("--approved-by", dest="approved_by", required=True)
+    df.set_defaults(func=cmd_defer)
+
+    sd = sub.add_parser("scan-diff", help="scan a unified diff's added lines for provisional-work markers")
+    sd.add_argument("file", nargs="?", default="-", help="diff file, or - for stdin")
+    sd.set_defaults(func=cmd_scan_diff)
+
+    dn = sub.add_parser("done", help="gate: mark a task DONE only if every requirement is met")
+    dn.add_argument("task")
+    dn.add_argument("--diff-file", dest="diff_file", required=True,
+                    help="the task's change as a unified diff (an empty file is fine for a no-code task)")
+    dn.set_defaults(func=cmd_done)
+
+    op = sub.add_parser("open", help="list open tasks (not DONE or DEFERRED)")
+    op.add_argument("--stream")
+    op.set_defaults(func=cmd_open)
+
+    pk = sub.add_parser("pack", help="context pack for resuming a task")
+    pk.add_argument("task")
+    pk.set_defaults(func=cmd_pack)
+
+    rr = sub.add_parser("release-readiness", help="is a stream ready to release (exit 0 ready, 1 not)")
+    rr.add_argument("--stream", required=True)
+    rr.set_defaults(func=cmd_release_readiness)
+
+    sub.add_parser("status", help="work-state dashboard for this product").set_defaults(func=cmd_status)
+
+    ex = sub.add_parser("export", help="export this product's work-state to JSON (its backup)")
+    ex.add_argument("--out")
+    ex.set_defaults(func=cmd_export)
+
+    bk = sub.add_parser("backup", help="export work-state then commit and push the global neoize home")
+    bk.add_argument("--out")
+    bk.set_defaults(func=cmd_backup)
+
+    im = sub.add_parser("import", help="restore work-state from a JSON export (re-derives relationships)")
+    im.add_argument("--file", help="export path; defaults to the home repo's workstate/<product>.json")
+    im.set_defaults(func=cmd_import)
+
+    args = ap.parse_args()
+    if not getattr(args, "func", None):
+        ap.print_help()
+        return 2
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
