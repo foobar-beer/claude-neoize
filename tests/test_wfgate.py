@@ -36,6 +36,30 @@ class TestScanDiff(unittest.TestCase):
         # 'stub' must not fire on 'stubborn'
         self.assertEqual(wfgate.scan_diff("+adjective = 'stubborn'\n"), [])
 
+    def test_comment_todo_without_colon_still_fires(self):
+        # A real comment TODO is actionable even without a colon.
+        found = wfgate.scan_diff("+    x = 1  # TODO fix this later\n")
+        self.assertEqual({m for m, _, _ in found}, {"TODO"})
+
+    def test_labelled_tag_fires(self):
+        # TAG: and TAG( are actionable labels even outside a recognised comment opener.
+        self.assertIn("FIXME", {m for m, _, _ in wfgate.scan_diff("+ FIXME: broken\n")})
+        self.assertIn("TODO", {m for m, _, _ in wfgate.scan_diff("+ TODO(jakub) wire this\n")})
+
+    def test_quoted_tag_literal_is_not_a_marker(self):
+        # The collision that blocked d6: the task-state literal "TODO" in a test is data, not a tag.
+        self.assertEqual(wfgate.scan_diff('+        tasks = [{"id": "t1", "state": "TODO"}]\n'), [])
+        self.assertEqual(wfgate.scan_diff("+    state = 'TODO'\n"), [])
+
+    def test_tag_word_in_prose_is_not_a_marker(self):
+        # A comment that merely names the token, with no tag form, is not provisional work.
+        self.assertEqual(wfgate.scan_diff("+    # a TODO state task is excluded from the check\n"), [])
+
+    def test_in_string_provisional_marker_still_caught_by_own_marker(self):
+        # Refining TODO must not lose a genuine in-string marker: NotImplementedError still fires.
+        found = {m for m, _, _ in wfgate.scan_diff('+        raise NotImplementedError("TODO")\n')}
+        self.assertIn("NotImplementedError", found)
+
 
 class TestDoneBlockers(unittest.TestCase):
     def _task(self, state="IN_REVIEW"):

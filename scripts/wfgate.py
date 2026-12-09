@@ -14,10 +14,23 @@ DEFAULT_MARKERS = ["TODO", "FIXME", "XXX", "HACK", "stub", "NotImplemented",
 
 _IDENTISH = re.compile(r"^[A-Za-z]\w*$")
 
+# Comment-tag markers: words whose provisional-work meaning depends on being used AS a tag, not on the
+# four letters appearing anywhere. They fire only in an actionable form (a comment tag or a TAG: / TAG(
+# label), so a domain token like the task-state literal in a test, or the word in running prose, is not
+# a false positive. A genuinely provisional in-string marker is still caught by its own dedicated marker,
+# not by this one.
+_TAG_MARKERS = {"TODO", "FIXME", "XXX", "HACK"}
+_COMMENT_OPENER = r"(?:#|//|/\*|<!--|--|;|\*)"
+
 
 def _marker_re(marker):
-    # Identifier-like markers match on word boundaries so they are not found inside a longer word; phrase
-    # and symbol markers match as a literal substring. All case-insensitive: this is a floor, not a read.
+    # A comment-tag marker is actionable only when it follows a comment opener (with optional space) or is
+    # immediately labelled with ':' or '('. Other markers keep the plain rules: identifier-like ones match
+    # on word boundaries (not inside a longer word); phrase and symbol ones match as a literal substring.
+    # All case-insensitive: this is a floor, not a read.
+    if marker.upper() in _TAG_MARKERS:
+        tag = re.escape(marker)
+        return re.compile(rf"(?:{_COMMENT_OPENER}\s*{tag}\b)|(?:\b{tag}\b\s*[:(])", re.IGNORECASE)
     if _IDENTISH.match(marker):
         return re.compile(r"\b" + re.escape(marker) + r"\b", re.IGNORECASE)
     return re.compile(re.escape(marker), re.IGNORECASE)
