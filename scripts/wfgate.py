@@ -6,6 +6,7 @@ graph and calls these functions; the DONE and DEFERRED transitions exist only th
 makes "done" a checked state rather than a self-report.
 """
 import re
+from datetime import datetime, timezone
 
 DEFAULT_MARKERS = ["TODO", "FIXME", "XXX", "HACK", "stub", "NotImplemented",
                    "NotImplementedError", "@Disabled", "@Ignore", ".skip",
@@ -39,6 +40,44 @@ def scan_diff(diff_text, markers=None):
     return findings
 
 
+def parse_iso(s):
+    """An ISO-8601 timestamp as an aware datetime (UTC assumed when naive), or None when it will not
+    parse. Pure. A None return is a parse FAILURE the caller must surface, never silently treat as clean."""
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(s).strip().replace("Z", "+00:00"))
+    except Exception:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def age_hours(iso, now=None):
+    """Hours between an ISO-8601 timestamp and now, or None when it will not parse. Pure, with an
+    injectable now for tests."""
+    dt = parse_iso(iso)
+    if dt is None:
+        return None
+    return ((now or datetime.now(timezone.utc)) - dt).total_seconds() / 3600.0
+
+
+def _latest_by_reviewer(reviews):
+    """The most recent Review from each reviewer, keyed by reviewer name. 'at' is an ISO timestamp from
+    one producer; a review with no parsable 'at' sorts oldest, so a dated review always supersedes an
+    undated one and, for ties, the later input wins. Pure. This is what lets a pass supersede an earlier
+    fail (and the reverse): the gate and the drift check judge each reviewer by their latest word."""
+    _old = datetime.min.replace(tzinfo=timezone.utc)
+    latest = {}
+    for r in sorted(reviews or [], key=lambda x: parse_iso(x.get("at")) or _old):
+        latest[r.get("reviewer")] = r
+    return latest
+
+
+def drift_exit_code(findings):
+    """Process exit code for a drift run: 2 when any finding is high severity, else 0. Pure."""
+    return 2 if any(f.get("severity") == "high" for f in findings) else 0
+
+
 def done_blockers(task, criteria, evidences, reviews):
     """Why task may NOT move to DONE, as a list of human-readable reasons (empty = may proceed). Pure.
     task: {state, ...}; criteria: [{id, text, ...}]; evidences: [{criterionId, ...}]; reviews:
@@ -56,18 +95,27 @@ def done_blockers(task, criteria, evidences, reviews):
         if c.get("id") not in satisfied:
             reasons.append(f"acceptance criterion '{c.get('id')}' ({(c.get('text') or '')[:60]}) "
                            f"has no satisfying evidence")
-    passing = [r for r in reviews if r.get("verdict") == "pass"]
-    if not passing:
-        reasons.append("no Review with verdict=pass exists")
+    # Judge each reviewer by their LATEST verdict, not by any pass ever recorded: a pass that a later
+    # fail from the same reviewer supersedes must not satisfy the gate, and an outstanding objection
+    # blocks DONE until a later pass resolves it.
+    latest = _latest_by_reviewer(reviews)
+    for r in latest.values():
+        if r.get("verdict") in ("fail", "needs-changes"):
+            reasons.append(f"reviewer '{r.get('reviewer')}' last returned {r.get('verdict')}, which is "
+                           f"unresolved; it must be superseded by a later pass from that reviewer")
+    current_pass = [r for r in latest.values() if r.get("verdict") == "pass"]
+    if not current_pass:
+        reasons.append("no current Review with verdict=pass exists (each reviewer counts only by their "
+                       "latest verdict; a pass superseded by a later fail does not count)")
     else:
         # Fail closed: a pass counts toward the cross-model requirement only when it records an
         # implementer model that differs from the reviewer. A pass that does not record the implementer
         # model cannot PROVE it was a different-model review, so it does not satisfy the gate.
-        cross = [r for r in passing
+        cross = [r for r in current_pass
                  if r.get("implementerModel") and r.get("reviewer")
                  and r.get("reviewer") != r.get("implementerModel")]
         if not cross:
-            if any(not r.get("implementerModel") for r in passing):
+            if any(not r.get("implementerModel") for r in current_pass):
                 reasons.append("a passing Review does not record the implementer model, so a "
                                "different-model review cannot be proven; record it with "
                                "wf review --implementer <model>")
@@ -97,29 +145,35 @@ def defer_blockers(task_id, escalations, approved_by, approver):
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 
 
-def drift_findings(tasks, escalations, reviews, sessions=None, approver="owner",
-                   max_open_escalations=3, escalation_stale_hours=4.0, session_age_hours=6.0):
+TERMINAL = {"DONE", "DEFERRED"}
+
+
+def drift_findings(tasks, escalations, reviews, approver="owner",
+                   max_open_escalations=3, escalation_stale_hours=4.0):
     """Drift detection over the work-state graph. Returns a list of {code, severity, message},
     most severe first (empty = no drift). Pure: the caller fetches the rows and precomputes ages.
 
     Inputs:
       tasks:       [{id, state, criteriaCount}]
-      escalations: [{id, taskId, resolved, resolvedBy, ageHours}]
-      reviews:     [{taskId, verdict, reviewer}]
-      sessions:    [{id, role, ageHours}]
+      escalations: [{id, taskId, resolved, resolvedBy, ageHours}]  (ageHours None = unparsable)
+      reviews:     [{taskId, verdict, reviewer, at}]
 
     It covers only what the graph can answer. The live-runtime drift signals in the design (a live
     context percentage, usage-pool burn, the compaction count, free-text scope negotiation, a lead's
     topic span, a model or effort mismatch) need a session surface the graph does not hold, so they
-    are left to a live hook rather than guessed here. Reporting a blind spot beats a false clean."""
+    are left to a live hook rather than guessed here. Session duration is in that set too: a Session
+    node is stamped at its first compaction and never closed, so its age is not a usable session length
+    and is deliberately not reported here. Reporting a blind spot beats a false clean."""
     def _truthy(v):
         return str(v).strip().lower() in ("true", "1", "yes")
 
     findings = []
-    started = {"IN_PROGRESS", "IN_REVIEW", "DONE"}
+    # BLOCKED is included: a task that was worked and stalled with no criteria is as incomplete as one
+    # in progress. TODO is excluded: a task not yet started may legitimately have no criteria yet.
+    started = {"IN_PROGRESS", "IN_REVIEW", "BLOCKED", "DONE"}
 
-    # 1. work with no acceptance criteria (started, in review or already DONE). A DONE task with none is
-    #    the vacuous-pass hole the gate now also blocks; drift still reports any that predate the fix.
+    # 1. work with no acceptance criteria. A DONE task with none is the vacuous-pass hole the gate now
+    #    also blocks; drift still reports any that predate the fix.
     for t in tasks or []:
         if t.get("state") in started and int(t.get("criteriaCount") or 0) == 0:
             done = t.get("state") == "DONE"
@@ -128,29 +182,43 @@ def drift_findings(tasks, escalations, reviews, sessions=None, approver="owner",
                 "message": f"task '{t.get('id')}' {'reached DONE' if done else 'is ' + str(t.get('state'))} "
                            f"with no acceptance criteria"})
 
-    # 2. escalation backlog and staleness (open = not resolved)
+    # 2. escalation backlog and staleness (open = not resolved). An open escalation whose timestamp will
+    #    not parse is surfaced, never silently treated as fresh: a blind spot reported beats a false clean.
     open_esc = [e for e in (escalations or []) if not _truthy(e.get("resolved"))]
     if len(open_esc) > max_open_escalations:
         findings.append({"code": "DRIFT_ESCALATION_BACKLOG", "severity": "high",
                          "message": f"{len(open_esc)} open escalations (over {max_open_escalations})"})
-    stale = [e for e in open_esc if (e.get("ageHours") or 0) > escalation_stale_hours]
+    undated = [e for e in open_esc if e.get("ageHours") is None]
+    if undated:
+        findings.append({"code": "DRIFT_UNDATED_ESCALATION", "severity": "medium",
+                         "message": f"{len(undated)} open escalation(s) have no parsable timestamp, so "
+                                    f"staleness cannot be checked (e.g. '{undated[0].get('id')}')"})
+    stale = [e for e in open_esc if isinstance(e.get("ageHours"), (int, float))
+             and e["ageHours"] > escalation_stale_hours]
     if stale:
-        oldest = max(stale, key=lambda e: e.get("ageHours") or 0)
+        oldest = max(stale, key=lambda e: e.get("ageHours"))
         findings.append({"code": "DRIFT_ESCALATION_STALE", "severity": "high",
                          "message": f"escalation '{oldest.get('id')}' has been open "
                                     f"{oldest.get('ageHours'):.1f}h (over {escalation_stale_hours}h)"})
 
-    # 3. an unresolved reviewer disagreement on one task (distinct reviewers on opposite verdicts)
+    # 3. an unresolved reviewer disagreement on one non-terminal task. Judge each reviewer by their
+    #    LATEST verdict, so the normal round trip (A needs-changes, implementer fixes, B passes) does not
+    #    trip this, and only a standing split (one reviewer's latest is pass, another's is against) does.
+    #    A DONE or DEFERRED task is past this: reaching DONE already required a current cross-model pass.
+    task_state = {t.get("id"): t.get("state") for t in (tasks or [])}
     by_task = {}
     for r in reviews or []:
         by_task.setdefault(r.get("taskId"), []).append(r)
     for tid, rs in by_task.items():
-        passers = {r.get("reviewer") for r in rs if r.get("verdict") == "pass"}
-        against = {r.get("reviewer") for r in rs if r.get("verdict") in ("fail", "needs-changes")}
-        if (passers - against) and (against - passers):
+        if task_state.get(tid) in TERMINAL:
+            continue
+        latest = _latest_by_reviewer(rs)
+        passers = {w for w, r in latest.items() if r.get("verdict") == "pass"}
+        against = {w for w, r in latest.items() if r.get("verdict") in ("fail", "needs-changes")}
+        if passers and against:
             findings.append({"code": "DRIFT_REVIEW_DISAGREEMENT", "severity": "high",
                              "message": f"task '{tid}' has an unresolved reviewer disagreement "
-                                        f"(pass: {sorted(passers)}; against: {sorted(against)})"})
+                                        f"(latest pass: {sorted(passers)}; latest against: {sorted(against)})"})
 
     # 4. a DEFERRED task with no escalation resolved by the approver (an unapproved deferral)
     approved = {e.get("taskId") for e in (escalations or [])
@@ -160,13 +228,6 @@ def drift_findings(tasks, escalations, reviews, sessions=None, approver="owner",
             findings.append({"code": "DRIFT_UNAPPROVED_DEFERRAL", "severity": "high",
                              "message": f"task '{t.get('id')}' is DEFERRED with no escalation "
                                         f"resolved by '{approver}'"})
-
-    # 5. a long-running lead session
-    for s in sessions or []:
-        if s.get("role") == "lead" and (s.get("ageHours") or 0) > session_age_hours:
-            findings.append({"code": "DRIFT_SESSION_AGE", "severity": "medium",
-                             "message": f"lead session '{s.get('id')}' has run "
-                                        f"{s.get('ageHours'):.1f}h (over {session_age_hours}h)"})
 
     findings.sort(key=lambda f: SEVERITY_ORDER.get(f.get("severity"), 9))
     return findings

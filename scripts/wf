@@ -521,20 +521,6 @@ def cmd_release_readiness(args):
     return 1
 
 
-def _age_hours(iso):
-    """Hours between an ISO timestamp and now, or None if it will not parse."""
-    if not iso:
-        return None
-    try:
-        then = datetime.fromisoformat(iso)
-    except Exception:
-        return None
-    now = datetime.now().astimezone()
-    if then.tzinfo is None:
-        then = then.astimezone()
-    return (now - then).total_seconds() / 3600.0
-
-
 def _gather_drift():
     """Fetch the work-state rows drift needs across the product read set and return
     wfgate.drift_findings over them. The ages are computed here so the gate stays pure."""
@@ -548,22 +534,17 @@ def _gather_drift():
                         "coalesce(e.resolvedBy,'') AS resolvedBy, coalesce(e.at,'') AS at")
     escalations = nl.rows(out) if ok else []
     for e in escalations:
-        e["ageHours"] = _age_hours(e.get("at"))
+        e["ageHours"] = wfgate.age_hours(e.get("at"))
     ok, out = nl.cypher("MATCH (r:Review)-[:OF]->(t:Task) WHERE r.product IN $products "
-                        "RETURN t.id AS taskId, r.verdict AS verdict, r.reviewer AS reviewer")
+                        "RETURN t.id AS taskId, r.verdict AS verdict, r.reviewer AS reviewer, "
+                        "coalesce(r.at,'') AS at")
     reviews = nl.rows(out) if ok else []
-    ok, out = nl.cypher("MATCH (s:Session) WHERE s.product IN $products "
-                        "RETURN s.id AS id, coalesce(s.role,'') AS role, "
-                        "coalesce(s.startedAt,'') AS startedAt")
-    sessions = nl.rows(out) if ok else []
-    for s in sessions:
-        s["ageHours"] = _age_hours(s.get("startedAt"))
-    return wfgate.drift_findings(tasks, escalations, reviews, sessions, approver=_approver())
+    return wfgate.drift_findings(tasks, escalations, reviews, approver=_approver())
 
 
 _DRIFT_UNSEEN = ("context use, usage-pool burn, compaction count, scope negotiation, a lead's topic "
-                 "span and a model or effort mismatch are live-runtime signals the graph cannot see; "
-                 "they are left to the live hook, not reported as clean here")
+                 "span, session duration and a model or effort mismatch are live-runtime signals the "
+                 "graph cannot see; they are left to the live hook, not reported as clean here")
 
 
 def cmd_drift(args):
@@ -580,7 +561,7 @@ def cmd_drift(args):
         for f in findings:
             print(f"  [{f['severity']:<6}] {f['code']}: {f['message']}")
         print(f"\n{len(findings)} drift finding(s). Note: {_DRIFT_UNSEEN}.")
-    return 2 if any(f.get("severity") == "high" for f in findings) else 0
+    return wfgate.drift_exit_code(findings)
 
 
 def cmd_status(args):
