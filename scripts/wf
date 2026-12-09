@@ -86,7 +86,8 @@ def _fetch_task(task_id):
     ok, out = nl.cypher(
         "MATCH (t:Task {product:$product, id:$id}) "
         "RETURN t.id AS id, t.state AS state, t.title AS title, t.streamId AS streamId, "
-        "t.ytIssue AS ytIssue, coalesce(toString(t.highRisk),'') AS highRisk", {"id": task_id})
+        "t.ytIssue AS ytIssue, coalesce(toString(t.highRisk),'') AS highRisk, "
+        "coalesce(t.implementerModel,'') AS implementerModel", {"id": task_id})
     if not ok:
         return None
     rs = nl.rows(out)
@@ -274,8 +275,16 @@ def cmd_start(args):
     if not _require_container():
         return 1
     ok, msg = _transition(args.task, "IN_PROGRESS")
-    print(msg if ok else "", end="")
-    return 0 if ok else _die(msg)
+    if not ok:
+        return _die(msg)
+    # The implementer records its OWN model here, which the DONE gate treats as authoritative: it is what
+    # a different-model reviewer is checked against. Recording it about yourself (not about another agent)
+    # is what keeps the cross-model guarantee from being fabricated.
+    if getattr(args, "model", None):
+        nl.cypher("MATCH (t:Task {product:$product, id:$id}) SET t.implementerModel=$m",
+                  {"id": args.task, "m": args.model})
+    print(msg, end="")
+    return 0
 
 
 def cmd_submit(args):
@@ -818,18 +827,25 @@ def main():
     r.add_argument("--task", required=True)
     r.add_argument("--reviewer", required=True, help="reviewing model id, or grok")
     r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes"])
-    r.add_argument("--implementer", required=True,
-                   help="the model that implemented the work; the gate requires a different reviewer, "
-                        "and a pass that does not record it will not satisfy the gate")
+    r.add_argument("--implementer",
+                   help="fallback only: the model that implemented the work. The gate prefers the task's "
+                        "own implementerModel (set by the implementer at wf start --model); pass this only "
+                        "for a task started before that was recorded. The gate still fails closed if "
+                        "neither source records an implementer model.")
     r.add_argument("--findings")
     r.add_argument("--id")
     r.set_defaults(func=cmd_review)
 
-    for name, fn, helptext in [("start", cmd_start, "TODO -> IN_PROGRESS"),
-                               ("submit", cmd_submit, "IN_PROGRESS -> IN_REVIEW")]:
-        p = sub.add_parser(name, help=helptext)
-        p.add_argument("task")
-        p.set_defaults(func=fn)
+    st = sub.add_parser("start", help="TODO -> IN_PROGRESS")
+    st.add_argument("task")
+    st.add_argument("--model", help="the model implementing this task, recorded as the task's "
+                    "implementerModel. The DONE gate requires a reviewer on a different model, and this "
+                    "is what it checks against, so pass your OWN model.")
+    st.set_defaults(func=cmd_start)
+
+    sm = sub.add_parser("submit", help="IN_PROGRESS -> IN_REVIEW")
+    sm.add_argument("task")
+    sm.set_defaults(func=cmd_submit)
 
     b = sub.add_parser("block", help="mark a task BLOCKED with a reason")
     b.add_argument("task")
