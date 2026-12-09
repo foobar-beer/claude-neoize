@@ -131,6 +131,29 @@ build files and registries and writes `.neoize/graph.json` plus a Cypher form. I
 regenerate it, never hand-edit it. The small JSON is committed and diffable; a large symbol dump, if you
 add one, is a rebuildable artifact and stays out of git.
 
+## The work-state layer
+
+Alongside the knowledge the same server holds **work state**: the streams, the tasks and the evidence that a
+task is actually finished. It is the one part of the graph that is not a projection of files, so it is
+authored directly rather than through JSON, and `scripts/wf` is its only sanctioned writer.
+
+A task moves through a fixed state machine, `TODO -> IN_PROGRESS -> IN_REVIEW -> DONE`, with `BLOCKED` and
+`DEFERRED` to the side. Two transitions are gated and cannot be taken by setting a field:
+
+- **DONE** goes only through `wf done`, which writes nothing and instead names every unmet requirement unless
+  all of these hold:
+  - the task is in review;
+  - every acceptance criterion has evidence of how it was met;
+  - a `pass` review exists from a model other than the one that implemented the task;
+  - a diff scan of the change finds no provisional-work markers (a `TODO`, a `NotImplemented`, a `.skip`, a "for now").
+- **DEFERRED** goes only through `wf defer`, which refuses unless a resolution approved by `jakub` exists for
+  the task. No agent approves its own deferral, so parking work is a decision on the record.
+
+So "done" is a state the graph can prove rather than a word a session reports about itself. The knowledge
+layer rebuilds from files, so work state is the only graph-only data. `wf backup` exports it to one JSON
+file per product then commits and pushes it to the private home repo; `wf import` restores it and
+re-derives the relationships from the foreign keys it kept.
+
 ## The control surface: MCP tools
 
 The bundled MCP server (`scripts/neoize-mcp`) is the control surface. A Claude or MCP session drives the
@@ -147,6 +170,9 @@ whole graph by calling tools, with nothing on PATH and no script for the human t
 - `promote_lessons`: move a project lesson up into the universal `shared` layer.
 - `load_shared`: load the universal lessons store into product=shared.
 - `apply`: end of work, apply everything (structure, symbols, lessons, shared) to the graph in one pass.
+- The `wf_*` tools drive the work-state layer: `wf_status`, `wf_open`, `wf_pack` read it; `wf_stream`,
+  `wf_task`, `wf_criterion`, `wf_evidence`, `wf_review`, `wf_start`, `wf_submit`, `wf_escalate` build it;
+  `wf_done` and `wf_defer` are the two gates.
 
 The query tool is read-only (a write clause is refused). The control tools are explicitly mutating, and
 the host gates each tool call, so a write still asks.
@@ -168,6 +194,18 @@ neoize sync-queries       # re-sync .neoize/queries from the plugin templates (q
 neoize query "<cypher>"   # run one Cypher query ($product and $products are bound for scoping)
 neoize product [--set ID] [--mode global|project]   # print or set the product and mode
 neoize promote --lessons a,b,c   # move project lessons up into the shared (universal) layer
+```
+
+The work-state layer has its own CLI, `scripts/wf`, which the `wf_*` tools wrap:
+
+```
+wf migrate                            # create the work-state constraints (once per server)
+wf stream S --title "..."             # a stream of work; then create tasks under it
+wf task T --stream S --title "..."    # a task (TODO); start / submit move it along the state machine
+wf done T --diff-file D               # the gate: DONE only with evidence, a cross-model pass review, a clean diff
+wf defer T --reason R --approved-by jakub   # only with a jakub-approved escalation on record
+wf backup                             # export work-state then commit and push the private home repo
+wf import                             # restore work-state from the export and re-derive relationships
 ```
 
 For a terminal run outside Claude Code the connection comes from the environment, with local defaults
