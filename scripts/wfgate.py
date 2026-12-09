@@ -48,6 +48,9 @@ def done_blockers(task, criteria, evidences, reviews):
     state = task.get("state")
     if state != "IN_REVIEW":
         reasons.append(f"task is {state}, it must be IN_REVIEW before DONE (use: wf submit)")
+    if not criteria:
+        reasons.append("task has no acceptance criteria, so DONE cannot be meaningfully checked; "
+                       "add at least one with wf criterion (an empty criteria list must never pass the gate)")
     satisfied = {e.get("criterionId") for e in evidences if e.get("criterionId")}
     for c in criteria:
         if c.get("id") not in satisfied:
@@ -89,3 +92,81 @@ def defer_blockers(task_id, escalations, approved_by, approver):
         reasons.append(f"no resolved Escalation approved by '{approver}' exists for task '{task_id}' "
                        f"(raise one with wf escalate, then {approver} resolves it)")
     return reasons
+
+
+SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
+
+
+def drift_findings(tasks, escalations, reviews, sessions=None, approver="owner",
+                   max_open_escalations=3, escalation_stale_hours=4.0, session_age_hours=6.0):
+    """Drift detection over the work-state graph. Returns a list of {code, severity, message},
+    most severe first (empty = no drift). Pure: the caller fetches the rows and precomputes ages.
+
+    Inputs:
+      tasks:       [{id, state, criteriaCount}]
+      escalations: [{id, taskId, resolved, resolvedBy, ageHours}]
+      reviews:     [{taskId, verdict, reviewer}]
+      sessions:    [{id, role, ageHours}]
+
+    It covers only what the graph can answer. The live-runtime drift signals in the design (a live
+    context percentage, usage-pool burn, the compaction count, free-text scope negotiation, a lead's
+    topic span, a model or effort mismatch) need a session surface the graph does not hold, so they
+    are left to a live hook rather than guessed here. Reporting a blind spot beats a false clean."""
+    def _truthy(v):
+        return str(v).strip().lower() in ("true", "1", "yes")
+
+    findings = []
+    started = {"IN_PROGRESS", "IN_REVIEW", "DONE"}
+
+    # 1. work with no acceptance criteria (started, in review or already DONE). A DONE task with none is
+    #    the vacuous-pass hole the gate now also blocks; drift still reports any that predate the fix.
+    for t in tasks or []:
+        if t.get("state") in started and int(t.get("criteriaCount") or 0) == 0:
+            done = t.get("state") == "DONE"
+            findings.append({
+                "code": "DRIFT_NO_CRITERIA", "severity": "high" if done else "medium",
+                "message": f"task '{t.get('id')}' {'reached DONE' if done else 'is ' + str(t.get('state'))} "
+                           f"with no acceptance criteria"})
+
+    # 2. escalation backlog and staleness (open = not resolved)
+    open_esc = [e for e in (escalations or []) if not _truthy(e.get("resolved"))]
+    if len(open_esc) > max_open_escalations:
+        findings.append({"code": "DRIFT_ESCALATION_BACKLOG", "severity": "high",
+                         "message": f"{len(open_esc)} open escalations (over {max_open_escalations})"})
+    stale = [e for e in open_esc if (e.get("ageHours") or 0) > escalation_stale_hours]
+    if stale:
+        oldest = max(stale, key=lambda e: e.get("ageHours") or 0)
+        findings.append({"code": "DRIFT_ESCALATION_STALE", "severity": "high",
+                         "message": f"escalation '{oldest.get('id')}' has been open "
+                                    f"{oldest.get('ageHours'):.1f}h (over {escalation_stale_hours}h)"})
+
+    # 3. an unresolved reviewer disagreement on one task (distinct reviewers on opposite verdicts)
+    by_task = {}
+    for r in reviews or []:
+        by_task.setdefault(r.get("taskId"), []).append(r)
+    for tid, rs in by_task.items():
+        passers = {r.get("reviewer") for r in rs if r.get("verdict") == "pass"}
+        against = {r.get("reviewer") for r in rs if r.get("verdict") in ("fail", "needs-changes")}
+        if (passers - against) and (against - passers):
+            findings.append({"code": "DRIFT_REVIEW_DISAGREEMENT", "severity": "high",
+                             "message": f"task '{tid}' has an unresolved reviewer disagreement "
+                                        f"(pass: {sorted(passers)}; against: {sorted(against)})"})
+
+    # 4. a DEFERRED task with no escalation resolved by the approver (an unapproved deferral)
+    approved = {e.get("taskId") for e in (escalations or [])
+                if _truthy(e.get("resolved")) and e.get("resolvedBy") == approver}
+    for t in tasks or []:
+        if t.get("state") == "DEFERRED" and t.get("id") not in approved:
+            findings.append({"code": "DRIFT_UNAPPROVED_DEFERRAL", "severity": "high",
+                             "message": f"task '{t.get('id')}' is DEFERRED with no escalation "
+                                        f"resolved by '{approver}'"})
+
+    # 5. a long-running lead session
+    for s in sessions or []:
+        if s.get("role") == "lead" and (s.get("ageHours") or 0) > session_age_hours:
+            findings.append({"code": "DRIFT_SESSION_AGE", "severity": "medium",
+                             "message": f"lead session '{s.get('id')}' has run "
+                                        f"{s.get('ageHours'):.1f}h (over {session_age_hours}h)"})
+
+    findings.sort(key=lambda f: SEVERITY_ORDER.get(f.get("severity"), 9))
+    return findings

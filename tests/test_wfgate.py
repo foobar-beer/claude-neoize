@@ -78,6 +78,12 @@ class TestDoneBlockers(unittest.TestCase):
         rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
         self.assertEqual(wfgate.done_blockers(self._task(), crit, ev, rev), [])
 
+    def test_zero_criteria_blocks_even_with_cross_model_pass(self):
+        # The vacuous-pass hole: a task with no criteria must not reach DONE on a review alone.
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), [], [], rev)
+        self.assertTrue(any("no acceptance criteria" in x for x in r))
+
 
 class TestDeferBlockers(unittest.TestCase):
     def test_wrong_approver_blocks(self):
@@ -96,6 +102,89 @@ class TestDeferBlockers(unittest.TestCase):
         esc = [{"taskId": "t2", "resolved": "true", "resolvedBy": "owner"}]
         r = wfgate.defer_blockers("t1", esc, "owner", "owner")
         self.assertTrue(any("no resolved Escalation" in x for x in r))
+
+
+class TestDriftFindings(unittest.TestCase):
+    def test_clean_graph_has_no_drift(self):
+        tasks = [{"id": "t1", "state": "IN_REVIEW", "criteriaCount": 2}]
+        self.assertEqual(wfgate.drift_findings(tasks, [], [], []), [])
+
+    def test_done_task_without_criteria_is_high(self):
+        tasks = [{"id": "t1", "state": "DONE", "criteriaCount": 0}]
+        f = wfgate.drift_findings(tasks, [], [], [])
+        self.assertEqual(len(f), 1)
+        self.assertEqual(f[0]["code"], "DRIFT_NO_CRITERIA")
+        self.assertEqual(f[0]["severity"], "high")
+
+    def test_in_progress_without_criteria_is_medium(self):
+        tasks = [{"id": "t1", "state": "IN_PROGRESS", "criteriaCount": 0}]
+        self.assertEqual(wfgate.drift_findings(tasks, [], [], [])[0]["severity"], "medium")
+
+    def test_todo_without_criteria_is_not_drift(self):
+        # A task not yet started may legitimately have no criteria yet.
+        tasks = [{"id": "t1", "state": "TODO", "criteriaCount": 0}]
+        self.assertEqual(wfgate.drift_findings(tasks, [], [], []), [])
+
+    def test_escalation_backlog_over_threshold(self):
+        esc = [{"id": f"e{i}", "resolved": "false"} for i in range(4)]
+        codes = {f["code"] for f in wfgate.drift_findings([], esc, [], [], max_open_escalations=3)}
+        self.assertIn("DRIFT_ESCALATION_BACKLOG", codes)
+
+    def test_three_open_escalations_is_not_backlog(self):
+        esc = [{"id": f"e{i}", "resolved": "false"} for i in range(3)]
+        codes = {f["code"] for f in wfgate.drift_findings([], esc, [], [], max_open_escalations=3)}
+        self.assertNotIn("DRIFT_ESCALATION_BACKLOG", codes)
+
+    def test_stale_open_escalation(self):
+        esc = [{"id": "e1", "resolved": "false", "ageHours": 5.0}]
+        codes = {f["code"] for f in wfgate.drift_findings([], esc, [], [], escalation_stale_hours=4)}
+        self.assertIn("DRIFT_ESCALATION_STALE", codes)
+
+    def test_resolved_escalation_is_not_stale(self):
+        esc = [{"id": "e1", "resolved": "true", "ageHours": 50.0}]
+        codes = {f["code"] for f in wfgate.drift_findings([], esc, [], [])}
+        self.assertNotIn("DRIFT_ESCALATION_STALE", codes)
+
+    def test_reviewer_disagreement(self):
+        rev = [{"taskId": "t1", "verdict": "pass", "reviewer": "sonnet"},
+               {"taskId": "t1", "verdict": "fail", "reviewer": "grok"}]
+        codes = {f["code"] for f in wfgate.drift_findings([], [], rev, [])}
+        self.assertIn("DRIFT_REVIEW_DISAGREEMENT", codes)
+
+    def test_same_reviewer_changing_verdict_is_not_disagreement(self):
+        rev = [{"taskId": "t1", "verdict": "pass", "reviewer": "sonnet"},
+               {"taskId": "t1", "verdict": "needs-changes", "reviewer": "sonnet"}]
+        codes = {f["code"] for f in wfgate.drift_findings([], [], rev, [])}
+        self.assertNotIn("DRIFT_REVIEW_DISAGREEMENT", codes)
+
+    def test_unapproved_deferral(self):
+        tasks = [{"id": "t1", "state": "DEFERRED", "criteriaCount": 1}]
+        codes = {f["code"] for f in wfgate.drift_findings(tasks, [], [], [], approver="owner")}
+        self.assertIn("DRIFT_UNAPPROVED_DEFERRAL", codes)
+
+    def test_approved_deferral_is_clean(self):
+        tasks = [{"id": "t1", "state": "DEFERRED", "criteriaCount": 1}]
+        esc = [{"id": "e1", "taskId": "t1", "resolved": "true", "resolvedBy": "owner"}]
+        codes = {f["code"] for f in wfgate.drift_findings(tasks, esc, [], [], approver="owner")}
+        self.assertNotIn("DRIFT_UNAPPROVED_DEFERRAL", codes)
+
+    def test_long_lead_session_is_medium(self):
+        sess = [{"id": "s1", "role": "lead", "ageHours": 7.0}]
+        f = wfgate.drift_findings([], [], [], sess, session_age_hours=6)
+        self.assertEqual(f[0]["code"], "DRIFT_SESSION_AGE")
+        self.assertEqual(f[0]["severity"], "medium")
+
+    def test_short_or_nonlead_session_is_clean(self):
+        sess = [{"id": "s1", "role": "lead", "ageHours": 2.0},
+                {"id": "s2", "role": "implementer", "ageHours": 99.0}]
+        self.assertEqual(wfgate.drift_findings([], [], [], sess, session_age_hours=6), [])
+
+    def test_high_severity_sorts_first(self):
+        tasks = [{"id": "t1", "state": "IN_PROGRESS", "criteriaCount": 0},
+                 {"id": "t2", "state": "DONE", "criteriaCount": 0}]
+        f = wfgate.drift_findings(tasks, [], [], [])
+        self.assertEqual(f[0]["severity"], "high")
+        self.assertEqual(f[-1]["severity"], "medium")
 
 
 if __name__ == "__main__":
