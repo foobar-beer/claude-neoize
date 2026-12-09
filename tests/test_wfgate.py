@@ -257,6 +257,18 @@ class TestDriftFindings(unittest.TestCase):
         codes = {f["code"] for f in wfgate.drift_findings(tasks, [], rev)}
         self.assertNotIn("DRIFT_REVIEW_DISAGREEMENT", codes)
 
+    def test_cancelled_task_without_criteria_is_not_drift(self):
+        # A retired task needs no criteria and is past review, so it is not drift on either count.
+        tasks = [{"id": "t1", "state": "CANCELLED", "criteriaCount": 0}]
+        self.assertEqual(wfgate.drift_findings(tasks, [], []), [])
+
+    def test_disagreement_on_cancelled_task_is_cleared(self):
+        rev = [{"taskId": "t1", "verdict": "pass", "reviewer": "sonnet", "at": "2026-12-09T10:00:00"},
+               {"taskId": "t1", "verdict": "fail", "reviewer": "grok", "at": "2026-12-09T11:00:00"}]
+        tasks = [{"id": "t1", "state": "CANCELLED", "criteriaCount": 1}]
+        codes = {f["code"] for f in wfgate.drift_findings(tasks, [], rev)}
+        self.assertNotIn("DRIFT_REVIEW_DISAGREEMENT", codes)
+
     def test_unapproved_deferral(self):
         tasks = [{"id": "t1", "state": "DEFERRED", "criteriaCount": 1}]
         codes = {f["code"] for f in wfgate.drift_findings(tasks, [], [], approver="owner")}

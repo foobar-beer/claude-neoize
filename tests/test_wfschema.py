@@ -31,6 +31,19 @@ class TestTransitions(unittest.TestCase):
         self.assertEqual(wfschema.TRANSITIONS["DONE"], [])
         self.assertIn("DONE", wfschema.TERMINAL_STATES)
 
+    def test_cancel_reachable_from_every_non_terminal_state(self):
+        for frm in ("TODO", "IN_PROGRESS", "IN_REVIEW", "BLOCKED", "DEFERRED"):
+            self.assertTrue(wfschema.can_transition(frm, "CANCELLED"),
+                            f"{frm} should be cancellable")
+
+    def test_cancel_is_terminal(self):
+        self.assertEqual(wfschema.TRANSITIONS["CANCELLED"], [])
+        self.assertIn("CANCELLED", wfschema.TERMINAL_STATES)
+
+    def test_done_cannot_be_cancelled(self):
+        # A shipped result stays shipped; cancelling is for retiring unfinished or mistaken work.
+        self.assertFalse(wfschema.can_transition("DONE", "CANCELLED"))
+
 
 class TestValidate(unittest.TestCase):
     def test_missing_required(self):

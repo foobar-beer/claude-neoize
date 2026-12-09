@@ -170,7 +170,7 @@ def defer_blockers(task_id, escalations, approved_by, approver):
 SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2}
 
 
-TERMINAL = {"DONE", "DEFERRED"}
+TERMINAL = {"DONE", "DEFERRED", "CANCELLED"}
 
 
 def drift_findings(tasks, escalations, reviews, approver="owner",
