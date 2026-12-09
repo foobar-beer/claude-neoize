@@ -309,6 +309,24 @@ def cmd_unblock(args):
     return (print(f"task '{args.task}' unblocked -> IN_PROGRESS") or 0) if ok else _die(msg)
 
 
+def cmd_cancel(args):
+    """Retire a task created in error or abandoned, to the terminal CANCELLED state with a recorded
+    reason. Unlike DONE and DEFERRED this is ungated: abandoning work needs no evidence, only a reason, so
+    a task is never stranded with no sanctioned way out and the graph never needs a direct write to clear
+    it. A DONE task cannot be cancelled (its transitions are closed), so a shipped result stays shipped."""
+    if not _require_container():
+        return 1
+    if not _node_exists("Task", args.task):
+        return _die(f"no Task '{args.task}'")
+    ok, msg = _transition(args.task, "CANCELLED")
+    if not ok:
+        return _die(msg)
+    nl.cypher("MATCH (t:Task {product:$product, id:$id}) SET t.cancelReason=$reason, t.cancelledAt=$now",
+              {"id": args.task, "reason": args.reason, "now": _now()})
+    print(f"task '{args.task}' CANCELLED: {args.reason}")
+    return 0
+
+
 def _approver():
     """Who may approve a deferral: the human owner of this machine or project, never an agent. Configurable
     so the plugin is not tied to one person: NEOIZE_APPROVER wins, else project.json "approver", else the
@@ -442,12 +460,12 @@ def cmd_open(args):
         return 1
     if args.stream:
         q = ("MATCH (s:Stream {product:$product, id:$sid})-[:HAS_TASK]->(t:Task) "
-             "WHERE NOT t.state IN ['DONE','DEFERRED'] "
+             "WHERE NOT t.state IN ['DONE','DEFERRED','CANCELLED'] "
              "RETURN t.id AS id, t.state AS state, coalesce(t.ytIssue,'') AS yt, t.title AS title "
              "ORDER BY t.state")
         ok, out = nl.cypher(q, {"sid": args.stream})
     else:
-        q = ("MATCH (t:Task) WHERE t.product IN $products AND NOT t.state IN ['DONE','DEFERRED'] "
+        q = ("MATCH (t:Task) WHERE t.product IN $products AND NOT t.state IN ['DONE','DEFERRED','CANCELLED'] "
              "RETURN t.id AS id, t.state AS state, coalesce(t.ytIssue,'') AS yt, t.title AS title "
              "ORDER BY t.state")
         ok, out = nl.cypher(q)
@@ -507,7 +525,7 @@ def cmd_release_readiness(args):
     if not _require_container():
         return 1
     q = ("MATCH (s:Stream {product:$product, id:$sid})-[:HAS_TASK]->(t:Task) "
-         "WHERE NOT t.state IN ['DONE','DEFERRED'] "
+         "WHERE NOT t.state IN ['DONE','DEFERRED','CANCELLED'] "
          "RETURN t.id AS id, t.state AS state, t.title AS title ORDER BY t.state")
     ok, out = nl.cypher(q, {"sid": args.stream})
     if not _ok(ok, out):
@@ -801,6 +819,11 @@ def main():
     ub = sub.add_parser("unblock", help="clear blockers and move BLOCKED -> IN_PROGRESS")
     ub.add_argument("task")
     ub.set_defaults(func=cmd_unblock)
+
+    cn = sub.add_parser("cancel", help="retire a task to the terminal CANCELLED state with a reason")
+    cn.add_argument("task")
+    cn.add_argument("--reason", required=True)
+    cn.set_defaults(func=cmd_cancel)
 
     es = sub.add_parser("escalate", help="raise an Escalation for the deferral approver (the human owner)")
     es.add_argument("--reason", required=True)

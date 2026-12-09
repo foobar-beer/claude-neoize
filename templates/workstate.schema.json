@@ -4,15 +4,16 @@
   "title": "claude-neoize work-state",
   "description": "The execution-state layer: Streams, Tasks and the evidence that a Task is genuinely done. It sits beside the knowledge layer (Lessons, Topics, Operations) in the same per-product graph; every node carries the product discriminant and is keyed on {product, id}. YouTrack stays the tracker of record: a Task references its YouTrack issue via ytIssue. Transitions to DONE and DEFERRED happen only through the wf CLI, which checks the gated conditions below; no free Cypher writes these labels. The wf tool and wfschema.py read this file, so the enforced contract cannot drift from the documented one.",
 
-  "task_states": ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "DEFERRED", "BLOCKED"],
-  "terminal_states": ["DONE"],
+  "task_states": ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "DEFERRED", "BLOCKED", "CANCELLED"],
+  "terminal_states": ["DONE", "CANCELLED"],
   "transitions": {
-    "TODO": ["IN_PROGRESS", "BLOCKED", "DEFERRED"],
-    "IN_PROGRESS": ["IN_REVIEW", "BLOCKED", "DEFERRED"],
-    "IN_REVIEW": ["DONE", "IN_PROGRESS", "BLOCKED", "DEFERRED"],
-    "BLOCKED": ["IN_PROGRESS", "TODO", "DEFERRED"],
-    "DEFERRED": ["TODO", "IN_PROGRESS"],
-    "DONE": []
+    "TODO": ["IN_PROGRESS", "BLOCKED", "DEFERRED", "CANCELLED"],
+    "IN_PROGRESS": ["IN_REVIEW", "BLOCKED", "DEFERRED", "CANCELLED"],
+    "IN_REVIEW": ["DONE", "IN_PROGRESS", "BLOCKED", "DEFERRED", "CANCELLED"],
+    "BLOCKED": ["IN_PROGRESS", "TODO", "DEFERRED", "CANCELLED"],
+    "DEFERRED": ["TODO", "IN_PROGRESS", "CANCELLED"],
+    "DONE": [],
+    "CANCELLED": []
   },
   "gated_transitions": {
     "DONE": "every acceptance criterion has satisfying Evidence, the diff scan is clean, tests pass, and a Review with verdict=pass by a model different from the implementer exists",

@@ -38,7 +38,7 @@ def main():
 
     try:
         ok, out = nl.cypher(
-            "MATCH (t:Task) WHERE t.product IN $products AND NOT t.state IN ['DONE','DEFERRED'] "
+            "MATCH (t:Task) WHERE t.product IN $products AND NOT t.state IN ['DONE','DEFERRED','CANCELLED'] "
             "RETURN t.state AS state, t.id AS id, coalesce(t.ytIssue,'') AS yt, t.title AS title "
             "ORDER BY t.state", use_container=container, timeout=15)
         if not ok:
