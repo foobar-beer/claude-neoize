@@ -60,7 +60,7 @@ USER = os.environ.get("NEOIZE_NEO4J_USER") or "neo4j"
 PASSWORD = os.environ.get("NEOIZE_NEO4J_PASSWORD") or "neoize-local"
 
 SERVER_NAME = "neoize-neo4j"
-SERVER_VERSION = "0.4.5"
+SERVER_VERSION = "0.6.0"
 
 # The reserved product id for the universal layer, read by every session on top of its own product.
 SHARED = "shared"
