@@ -30,7 +30,9 @@ WORKSTATE_LABELS = wfschema.labels()
 
 
 def _now():
-    return datetime.now().astimezone().isoformat(timespec="seconds")
+    # Millisecond precision so two Reviews recorded close together still order, which the DONE gate
+    # relies on to pick a reviewer's latest verdict. parse_iso in wfgate reads the fractional seconds.
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
 
 def _uid(prefix):
@@ -99,10 +101,15 @@ def _fetch_children(task_id, label, rel, extra_cols=""):
 
 
 def _fetch_reviews(task_id):
+    # r.at is required: the DONE gate reduces each reviewer to their LATEST verdict, so a pass superseded
+    # by a later fail does not count. Drop r.at here and the gate cannot order verdicts and would guess
+    # from row order. ORDER BY makes the rows deterministic; the gate also fails closed when a reviewer
+    # has several verdicts that cannot be ordered.
     ok, out = nl.cypher(
         "MATCH (r:Review)-[:OF]->(t:Task {product:$product, id:$id}) "
         "RETURN r.id AS id, r.verdict AS verdict, r.reviewer AS reviewer, "
-        "coalesce(r.implementerModel,'') AS implementerModel", {"id": task_id})
+        "coalesce(r.implementerModel,'') AS implementerModel, coalesce(r.at,'') AS at "
+        "ORDER BY r.at, r.id", {"id": task_id})
     return nl.rows(out) if ok else []
 
 

@@ -102,6 +102,23 @@ class TestDoneBlockers(unittest.TestCase):
         r = wfgate.done_blockers(self._task(), crit, ev, rev)
         self.assertTrue(any("last returned needs-changes" in x for x in r))
 
+    def test_unorderable_multiple_verdicts_fail_closed(self):
+        # The wiring guard: if the gate query ever drops 'at', a reviewer with two verdicts and no
+        # timestamps cannot be ordered, so the gate must block loudly rather than guess from row order.
+        crit = [{"id": "c1"}]
+        ev = [{"criterionId": "c1"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"},
+               {"verdict": "fail", "reviewer": "sonnet", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev)
+        self.assertTrue(any("the latest cannot be determined" in x for x in r))
+
+    def test_single_verdict_without_timestamp_still_allowed(self):
+        # A single review needs no ordering, so a missing 'at' is not a hazard here.
+        crit = [{"id": "c1"}]
+        ev = [{"criterionId": "c1"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        self.assertEqual(wfgate.done_blockers(self._task(), crit, ev, rev), [])
+
     def test_later_pass_supersedes_earlier_fail_and_gate_opens(self):
         # The resolved round trip: same reviewer failed then passed; the gate opens.
         crit = [{"id": "c1"}]

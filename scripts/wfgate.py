@@ -95,6 +95,18 @@ def done_blockers(task, criteria, evidences, reviews):
         if c.get("id") not in satisfied:
             reasons.append(f"acceptance criterion '{c.get('id')}' ({(c.get('text') or '')[:60]}) "
                            f"has no satisfying evidence")
+    # Fail closed and loud when the reviews cannot be ordered: if a reviewer has more than one verdict
+    # and any of them lacks a parsable timestamp, the latest cannot be determined, so the gate refuses
+    # to guess. This is the durable guard for the wiring (the gate query must supply each review's 'at').
+    by_reviewer = {}
+    for r in reviews:
+        by_reviewer.setdefault(r.get("reviewer"), []).append(r)
+    for who, rs in by_reviewer.items():
+        if len(rs) > 1 and any(parse_iso(r.get("at")) is None for r in rs):
+            reasons.append(f"reviewer '{who}' has multiple verdicts but at least one lacks a parsable "
+                           f"timestamp, so the latest cannot be determined; the gate will not guess "
+                           f"(record reviews through wf so each carries an 'at')")
+
     # Judge each reviewer by their LATEST verdict, not by any pass ever recorded: a pass that a later
     # fail from the same reviewer supersedes must not satisfy the gate, and an outstanding objection
     # blocks DONE until a later pass resolves it.
