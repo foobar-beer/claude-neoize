@@ -8,8 +8,10 @@ check does not depend on the agent remembering to look. Reaching into the node a
 is the expected case and is strictly better than skipping it and repeating a known mistake, so the
 hook ALWAYS reminds on a matched operation, printing "0 lessons" when there are none.
 
-It never blocks: it writes a stderr note and allows, and it fails OPEN, so a bad payload, no graph,
-no docker or a slow query never interrupts the session. Reads the PreToolUse payload on stdin.
+It never blocks: it surfaces the reminder to Claude through the PreToolUse additionalContext channel
+and allows the call. It fails OPEN, so a bad payload, no graph, no docker or a slow query never
+interrupts the session. Reads the PreToolUse payload on stdin. A stderr note on exit 0 would be
+invisible to Claude, so the reminder goes in the JSON additionalContext field instead.
 
 The triggers are DATA, not code: this script is project-agnostic. It reads the trigger table from
 `.neoize/triggers.json` in the project (searched from $CLAUDE_PROJECT_DIR and the current directory),
@@ -156,6 +158,17 @@ def lessons_for(operation):
     return titles
 
 
+def _emit(note):
+    """Surface the reminder to Claude and allow the call. A PreToolUse hook's exit-0 stderr is invisible
+    to Claude, so the note goes in hookSpecificOutput.additionalContext (well under the 10k cap here)."""
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "additionalContext": note,
+    }}))
+    sys.exit(0)
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -176,22 +189,18 @@ def main():
 
     titles = lessons_for(operation)
     if titles is None:
-        sys.stderr.write(f'note: before "{operation}" there are graph lessons to pull, but the graph '
-                         f'is not reachable right now (check it is up). Proceeding.\n')
-        sys.exit(0)
+        _emit(f'Before "{operation}" there are graph lessons to pull, but the graph is not reachable '
+              f'right now (check it is up). Proceeding.')
 
     query = (f"MATCH (l:Lesson)-[:ANCHORS_TO]->(o:Operation {{id:'{operation}'}}) "
              f"WHERE l.product IN $products AND o.product IN $products RETURN l.title, l.body")
     if titles:
         listing = "".join(f"\n  - {t}" for t in titles)
-        sys.stderr.write(
-            f'note: before "{operation}" the graph has {len(titles)} lesson(s):{listing}\n'
-            f'pull the bodies before you act:  {query}\n')
+        _emit(f'Before "{operation}" the graph has {len(titles)} lesson(s):{listing}\n'
+              f'Pull the bodies before you act:  {query}')
     else:
-        sys.stderr.write(
-            f'note: before "{operation}" the graph has 0 lessons (none yet, which is fine). '
-            f'If this operation just bit you, author one anchored to Operation {{id:"{operation}"}}.\n')
-    sys.exit(0)
+        _emit(f'Before "{operation}" the graph has 0 lessons (none yet, which is fine). '
+              f'If this operation just bit you, author one anchored to Operation {{id:"{operation}"}}.')
 
 
 if __name__ == "__main__":
