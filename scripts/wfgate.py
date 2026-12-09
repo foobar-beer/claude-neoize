@@ -181,7 +181,7 @@ def drift_findings(tasks, escalations, reviews, approver="owner",
 
     findings = []
     # BLOCKED is included: a task that was worked and stalled with no criteria is as incomplete as one
-    # in progress. TODO is excluded: a task not yet started may legitimately have no criteria yet.
+    # in progress. A task not yet started is excluded, since it may still gain its criteria before work.
     started = {"IN_PROGRESS", "IN_REVIEW", "BLOCKED", "DONE"}
 
     # 1. work with no acceptance criteria. A DONE task with none is the vacuous-pass hole the gate now
