@@ -413,6 +413,8 @@ def cmd_scan_diff(args):
 def cmd_done(args):
     if not _require_container():
         return 1
+    if getattr(args, "allow_markers", False) and not args.reason:
+        return _die("--allow-markers requires --reason explaining why the markers are acceptable")
     task = _fetch_task(args.task)
     if not task:
         return _die(f"no Task '{args.task}'")
@@ -428,10 +430,15 @@ def cmd_done(args):
                                "coalesce(c.criterionId,'') AS criterionId, c.kind AS kind")
     reviews = _fetch_reviews(args.task)
 
+    # The diff floor is a heuristic, not a correctness gate. --allow-markers waives it for this task, but
+    # only the floor: every other requirement below still blocks. A waiver is never silent.
+    waived = bool(diff_findings) and getattr(args, "allow_markers", False)
+    markers = sorted({m for m, _, _ in diff_findings})
+
     reasons = []
-    if diff_findings:
+    if diff_findings and not waived:
         reasons.append(f"diff scan found {len(diff_findings)} provisional-work marker(s): "
-                       + ", ".join(sorted({m for m, _, _ in diff_findings})))
+                       + ", ".join(markers))
     reasons += wfgate.done_blockers(task, criteria, evidence, reviews)
 
     if reasons:
@@ -441,16 +448,29 @@ def cmd_done(args):
         print("Nothing was written. Address each item, then re-run.", file=sys.stderr)
         return 1
 
-    # Clean: record the diff scan as evidence, then flip to DONE.
-    eid = _uid("ev")
-    _merge_node("Evidence", eid, {"taskId": args.task, "kind": "diff",
-                                  "ref": f"clean diff scan of {os.path.basename(args.diff_file)}", "at": _now()})
-    _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", eid)
+    if waived:
+        # Record the waiver, not a clean scan: the markers are real and the reason stands beside them.
+        print(f"wf: diff scan found {len(diff_findings)} marker(s) WAIVED by --allow-markers: "
+              + ", ".join(markers), file=sys.stderr)
+        print(f"     reason: {args.reason}", file=sys.stderr)
+        wid = _uid("ev")
+        _merge_node("Evidence", wid, {"taskId": args.task, "kind": "diff",
+                    "ref": f"diff scan WAIVED for {os.path.basename(args.diff_file)}: "
+                           f"{len(diff_findings)} marker(s) ({', '.join(markers)}); reason: {args.reason}",
+                    "at": _now()})
+        _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", wid)
+    else:
+        eid = _uid("ev")
+        _merge_node("Evidence", eid, {"taskId": args.task, "kind": "diff",
+                    "ref": f"clean diff scan of {os.path.basename(args.diff_file)}", "at": _now()})
+        _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", eid)
+
     ok, msg = _transition(args.task, "DONE")
     if not ok:
         return _die(msg)
+    scan_note = f"diff markers waived ({len(diff_findings)})" if waived else "diff clean"
     print(f"task '{args.task}' DONE. {len(criteria)} criteria satisfied, "
-          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), diff clean.")
+          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), {scan_note}.")
     return 0
 
 
@@ -852,6 +872,13 @@ def main():
     dn.add_argument("task")
     dn.add_argument("--diff-file", dest="diff_file", required=True,
                     help="the task's change as a unified diff (an empty file is fine for a no-code task)")
+    dn.add_argument("--allow-markers", dest="allow_markers", action="store_true",
+                    help="waive the diff-scan floor for this task (needs --reason). The floor is a "
+                         "heuristic, not a correctness gate: use only for a legitimate marker, such as a "
+                         "marker detector's own test fixtures. Every other gate requirement still holds, "
+                         "the waived markers are printed, and the waiver with its reason is recorded as "
+                         "Evidence on the task.")
+    dn.add_argument("--reason", help="why the waived markers are acceptable (required with --allow-markers)")
     dn.set_defaults(func=cmd_done)
 
     op = sub.add_parser("open", help="list open tasks (not DONE or DEFERRED)")
