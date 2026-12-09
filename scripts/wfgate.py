@@ -133,17 +133,24 @@ def done_blockers(task, criteria, evidences, reviews):
         reasons.append("no current Review with verdict=pass exists (each reviewer counts only by their "
                        "latest verdict; a pass superseded by a later fail does not count)")
     else:
-        # Fail closed: a pass counts toward the cross-model requirement only when it records an
-        # implementer model that differs from the reviewer. A pass that does not record the implementer
-        # model cannot PROVE it was a different-model review, so it does not satisfy the gate.
+        # Fail closed: a pass counts toward the cross-model requirement only when the implementer model
+        # is known AND differs from the reviewer. The task's own implementerModel is authoritative,
+        # because the implementer records it about itself at wf start; no agent reports another agent's
+        # model, so a reviewer cannot fabricate a false difference. A review's implementerModel is only a
+        # fallback for a task started before that model was recorded. A pass that cannot prove a
+        # different-model review does not satisfy the gate.
+        task_impl = task.get("implementerModel")
+
+        def _impl_of(review):
+            return task_impl or review.get("implementerModel")
+
         cross = [r for r in current_pass
-                 if r.get("implementerModel") and r.get("reviewer")
-                 and r.get("reviewer") != r.get("implementerModel")]
+                 if r.get("reviewer") and _impl_of(r) and r.get("reviewer") != _impl_of(r)]
         if not cross:
-            if any(not r.get("implementerModel") for r in current_pass):
-                reasons.append("a passing Review does not record the implementer model, so a "
-                               "different-model review cannot be proven; record it with "
-                               "wf review --implementer <model>")
+            if all(not _impl_of(r) for r in current_pass):
+                reasons.append("no implementer model is recorded, so a different-model review cannot be "
+                               "proven; record it on the task with wf start --model <model> (preferred) "
+                               "or on the review with wf review --implementer <model>")
             else:
                 reasons.append("the only passing Review is by the same model that implemented the work; "
                                "a different model must review")

@@ -62,8 +62,11 @@ class TestScanDiff(unittest.TestCase):
 
 
 class TestDoneBlockers(unittest.TestCase):
-    def _task(self, state="IN_REVIEW"):
-        return {"id": "t1", "state": state}
+    def _task(self, state="IN_REVIEW", implementerModel=None):
+        t = {"id": "t1", "state": state}
+        if implementerModel:
+            t["implementerModel"] = implementerModel
+        return t
 
     def test_wrong_state_blocks(self):
         r = wfgate.done_blockers(self._task("IN_PROGRESS"), [], [], [{"verdict": "pass", "reviewer": "a"}])
@@ -94,7 +97,33 @@ class TestDoneBlockers(unittest.TestCase):
         ev = [{"criterionId": "c1"}]
         rev = [{"verdict": "pass", "reviewer": "sonnet"}]
         r = wfgate.done_blockers(self._task(), crit, ev, rev)
-        self.assertTrue(any("does not record the implementer model" in x for x in r))
+        self.assertTrue(any("no implementer model is recorded" in x for x in r))
+
+    def test_task_implementer_model_satisfies_cross_model(self):
+        # The implementer records its own model on the task at wf start; a different-model reviewer then
+        # satisfies the gate even when the review itself records no implementer model.
+        crit = [{"id": "c1"}]
+        ev = [{"criterionId": "c1"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet"}]
+        self.assertEqual(wfgate.done_blockers(self._task(implementerModel="opus"), crit, ev, rev), [])
+
+    def test_task_implementer_model_same_as_reviewer_blocks(self):
+        # A reviewer on the task's own implementer model is not cross-model, review claim or not.
+        crit = [{"id": "c1"}]
+        ev = [{"criterionId": "c1"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet"}]
+        r = wfgate.done_blockers(self._task(implementerModel="sonnet"), crit, ev, rev)
+        self.assertTrue(any("same model" in x for x in r))
+
+    def test_task_implementer_model_overrides_review_claim(self):
+        # The task's record is authoritative. A reviewer cannot fabricate a cross-model pass by recording
+        # a false implementer model on the review: the task says the implementer was really sonnet, the
+        # reviewer is sonnet, so it is the same model and the gate blocks despite the review claiming opus.
+        crit = [{"id": "c1"}]
+        ev = [{"criterionId": "c1"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(implementerModel="sonnet"), crit, ev, rev)
+        self.assertTrue(any("same model" in x for x in r))
 
     def test_happy_path_no_blockers(self):
         crit = [{"id": "c1"}, {"id": "c2"}]
