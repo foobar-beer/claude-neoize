@@ -723,7 +723,9 @@ def main():
     r.add_argument("--task", required=True)
     r.add_argument("--reviewer", required=True, help="reviewing model id, or grok")
     r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes"])
-    r.add_argument("--implementer", help="the model that implemented, so the gate can require a different reviewer")
+    r.add_argument("--implementer", required=True,
+                   help="the model that implemented the work; the gate requires a different reviewer, "
+                        "and a pass that does not record it will not satisfy the gate")
     r.add_argument("--findings")
     r.add_argument("--id")
     r.set_defaults(func=cmd_review)

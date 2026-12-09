@@ -57,11 +57,20 @@ def done_blockers(task, criteria, evidences, reviews):
     if not passing:
         reasons.append("no Review with verdict=pass exists")
     else:
+        # Fail closed: a pass counts toward the cross-model requirement only when it records an
+        # implementer model that differs from the reviewer. A pass that does not record the implementer
+        # model cannot PROVE it was a different-model review, so it does not satisfy the gate.
         cross = [r for r in passing
-                 if not r.get("implementerModel") or r.get("reviewer") != r.get("implementerModel")]
+                 if r.get("implementerModel") and r.get("reviewer")
+                 and r.get("reviewer") != r.get("implementerModel")]
         if not cross:
-            reasons.append("the only passing Review is by the same model that implemented the work; "
-                           "a different model must review")
+            if any(not r.get("implementerModel") for r in passing):
+                reasons.append("a passing Review does not record the implementer model, so a "
+                               "different-model review cannot be proven; record it with "
+                               "wf review --implementer <model>")
+            else:
+                reasons.append("the only passing Review is by the same model that implemented the work; "
+                               "a different model must review")
     return reasons
 
 
