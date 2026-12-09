@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/foobar-beer/claude-neoize/workstate.schema.json",
+  "title": "claude-neoize work-state",
+  "description": "The execution-state layer: Streams, Tasks and the evidence that a Task is genuinely done. It sits beside the knowledge layer (Lessons, Topics, Operations) in the same per-product graph; every node carries the product discriminant and is keyed on {product, id}. YouTrack stays the tracker of record: a Task references its YouTrack issue via ytIssue. Transitions to DONE and DEFERRED happen only through the wf CLI, which checks the gated conditions below; no free Cypher writes these labels. The wf tool and wfschema.py read this file, so the enforced contract cannot drift from the documented one.",
+
+  "task_states": ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "DEFERRED", "BLOCKED"],
+  "terminal_states": ["DONE"],
+  "transitions": {
+    "TODO": ["IN_PROGRESS", "BLOCKED", "DEFERRED"],
+    "IN_PROGRESS": ["IN_REVIEW", "BLOCKED", "DEFERRED"],
+    "IN_REVIEW": ["DONE", "IN_PROGRESS", "BLOCKED", "DEFERRED"],
+    "BLOCKED": ["IN_PROGRESS", "TODO", "DEFERRED"],
+    "DEFERRED": ["TODO", "IN_PROGRESS"],
+    "DONE": []
+  },
+  "gated_transitions": {
+    "DONE": "every acceptance criterion has satisfying Evidence, the diff scan is clean, tests pass, and a Review with verdict=pass by a model different from the implementer exists",
+    "DEFERRED": "a resolved Escalation approved by jakub exists for the task"
+  },
+  "deferral_approver": "jakub",
+  "diff_scan_markers": ["TODO", "FIXME", "XXX", "HACK", "stub", "NotImplemented", "NotImplementedError", "@Disabled", "@Ignore", ".skip", "for now", "simplified", "temporary", "placeholder"],
+
+  "$defs": {
+    "Stream": {
+      "type": "object",
+      "required": ["id", "product", "title", "status"],
+      "properties": {
+        "id": { "type": "string", "description": "Stable id, unique within product." },
+        "product": { "type": "string" },
+        "title": { "type": "string" },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "ytEpic": { "type": "string", "description": "YouTrack epic id, if any." },
+        "created": { "type": "string" },
+        "prov_session": { "type": "string" }
+      }
+    },
+    "Task": {
+      "type": "object",
+      "required": ["id", "product", "streamId", "title", "state"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "streamId": { "type": "string" },
+        "title": { "type": "string" },
+        "state": { "type": "string", "enum": ["TODO", "IN_PROGRESS", "IN_REVIEW", "DONE", "DEFERRED", "BLOCKED"] },
+        "ytIssue": { "type": "string", "description": "YouTrack issue id; YouTrack is the tracker of record." },
+        "highRisk": { "type": "boolean", "description": "If true, the release gate also wants an external (Grok) review." },
+        "created": { "type": "string" },
+        "updated": { "type": "string" },
+        "prov_session": { "type": "string" }
+      }
+    },
+    "AcceptanceCriterion": {
+      "type": "object",
+      "required": ["id", "product", "taskId", "text", "kind"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "taskId": { "type": "string" },
+        "text": { "type": "string" },
+        "kind": { "type": "string", "enum": ["test", "artifact", "review", "manual"] }
+      }
+    },
+    "Evidence": {
+      "type": "object",
+      "required": ["id", "product", "taskId", "kind", "ref"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "taskId": { "type": "string" },
+        "criterionId": { "type": "string", "description": "The AcceptanceCriterion this satisfies, if targeted." },
+        "kind": { "type": "string", "enum": ["command", "artifact", "diff", "test", "manual"] },
+        "ref": { "type": "string", "description": "The evidence itself: a command plus its exit status, an artifact path, a diff sha, a test result." },
+        "producedBy": { "type": "string" },
+        "at": { "type": "string" }
+      }
+    },
+    "Review": {
+      "type": "object",
+      "required": ["id", "product", "taskId", "reviewer", "verdict"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "taskId": { "type": "string" },
+        "reviewer": { "type": "string", "description": "The reviewing model id, or 'grok' for the external reviewer." },
+        "verdict": { "type": "string", "enum": ["pass", "fail", "needs-changes"] },
+        "findings": { "type": "string" },
+        "implementerModel": { "type": "string", "description": "The model that produced the work, so the gate can require a different reviewer." },
+        "at": { "type": "string" }
+      }
+    },
+    "Deferral": {
+      "type": "object",
+      "required": ["id", "product", "taskId", "reason", "approvedBy"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "taskId": { "type": "string" },
+        "reason": { "type": "string" },
+        "approvedBy": { "type": "string", "description": "Must be the configured deferral approver (jakub). No agent may self-approve." },
+        "at": { "type": "string" }
+      }
+    },
+    "Escalation": {
+      "type": "object",
+      "required": ["id", "product", "reason", "raisedBy"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "taskId": { "type": "string" },
+        "streamId": { "type": "string" },
+        "reason": { "type": "string" },
+        "raisedBy": { "type": "string" },
+        "resolved": { "type": "boolean" },
+        "resolvedBy": { "type": "string" },
+        "at": { "type": "string" }
+      }
+    },
+    "Blocker": {
+      "type": "object",
+      "required": ["id", "product", "taskId", "reason"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "taskId": { "type": "string" },
+        "reason": { "type": "string" },
+        "at": { "type": "string" },
+        "clearedAt": { "type": "string" }
+      }
+    },
+    "Contract": {
+      "type": "object",
+      "required": ["id", "product", "scope", "text"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "scope": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "Release": {
+      "type": "object",
+      "required": ["id", "product", "version"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "version": { "type": "string" },
+        "at": { "type": "string" }
+      }
+    },
+    "Session": {
+      "type": "object",
+      "required": ["id", "role"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "role": { "type": "string", "description": "lead, implementer, reviewer, graph-researcher, test-runner, docs." },
+        "model": { "type": "string" },
+        "startedAt": { "type": "string" }
+      }
+    },
+    "UsageSample": {
+      "type": "object",
+      "required": ["id", "session"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "session": { "type": "string" },
+        "at": { "type": "string" },
+        "tokens": { "type": "number" },
+        "costEstimate": { "type": "number" },
+        "model": { "type": "string" }
+      }
+    }
+  }
+}
