@@ -10,9 +10,11 @@ Connection and product scoping come from neoizelib (the same docker-exec cypher-
 plugin uses). Object shapes and the state machine come from templates/workstate.schema.json via wfschema.
 The gate decisions come from wfgate. No credential is ever printed.
 
-Run `wf <command> -h` for a command's options. `wf migrate` once per server creates the constraints.
+Run `wf help` for a grouped overview, `wf help <command>` or `wf <command> -h` for one command's options.
+`wf migrate` once per server creates the constraints.
 """
 import argparse
+import difflib
 import json
 import os
 import subprocess
@@ -785,9 +787,83 @@ def cmd_import(args):
     return 0
 
 
+# --------------------------------------------------------------------------- help
+# The overview groups the commands by who runs them and what they do. Command names live here; each
+# command's one-line blurb is read back from the real subparsers (see _help_map), so the overview can never
+# drift from the definitions below. A command missing from every group still shows, under "Other", so a new
+# command is never silently dropped from the overview (a test enforces this too).
+_COMMAND_GROUPS = [
+    ("Set up (once per server)", ["migrate"]),
+    ("Author work (a lead frames the task)", ["stream", "task", "criterion", "evidence"]),
+    ("Task lifecycle (agents drive these)", ["start", "submit", "review", "block", "unblock", "cancel"]),
+    ("Decisions for the human owner", ["escalate", "resolve-escalation", "defer"]),
+    ("Gates (a claim must pass to land)", ["scan-diff", "done"]),
+    ("Inspect", ["open", "pack", "status", "drift", "release-readiness"]),
+    ("Back up and restore", ["export", "backup", "import"]),
+    ("Help", ["help"]),
+]
+
+
+def _help_map(sub):
+    """Map each subcommand name to its one-line help, read from the subparsers action so the overview
+    stays single-sourced with the definitions. Falls back to an empty blurb if the argparse internal is
+    ever absent, so help still lists the commands rather than crashing."""
+    return {a.dest: (a.help or "") for a in getattr(sub, "_choices_actions", [])}
+
+
+def _overview_text(sub):
+    helpmap = _help_map(sub)
+    width = max((len(n) for n in helpmap), default=0)
+    lines = [
+        "wf - work-state CLI for the agent operating model.",
+        "",
+        "Streams, tasks and the evidence that a task is genuinely done. Agents drive most of this; a human",
+        "sets work up, makes the deferral calls and reads the dashboards.",
+        "",
+        "Usage:",
+        "  wf <command> [options]",
+        "  wf help [command]      this overview, or one command's options",
+        "  wf <command> -h        the same per-command detail",
+        "",
+    ]
+    grouped = set()
+    for title, names in _COMMAND_GROUPS:
+        present = [n for n in names if n in helpmap]
+        if not present:
+            continue
+        lines.append(f"{title}:")
+        for n in present:
+            grouped.add(n)
+            lines.append(f"  {n:<{width}}  {helpmap[n]}")
+        lines.append("")
+    leftover = [n for n in sorted(helpmap) if n not in grouped]
+    if leftover:
+        lines.append("Other:")
+        for n in leftover:
+            lines.append(f"  {n:<{width}}  {helpmap[n]}")
+        lines.append("")
+    lines.append("Run `wf help <command>` for one command's options.")
+    return "\n".join(lines)
+
+
+def _do_help(sub, topic):
+    if not topic:
+        print(_overview_text(sub))
+        return 0
+    parser = sub.choices.get(topic)
+    if parser is None:
+        print(f"wf: no command '{topic}'. Run `wf help` for the list of commands.", file=sys.stderr)
+        return 2
+    parser.print_help()
+    return 0
+
+
 # --------------------------------------------------------------------------- main
-def main():
-    ap = argparse.ArgumentParser(prog="wf", description="Work-state CLI: streams, tasks, evidence, gates.")
+def build_parser():
+    ap = argparse.ArgumentParser(prog="wf", description="Work-state CLI: streams, tasks, evidence, gates.",
+                                 add_help=False)
+    ap.add_argument("-h", "--help", action="store_true", dest="top_help",
+                    help="show the command overview")
     sub = ap.add_subparsers(dest="cmd")
 
     sub.add_parser("migrate", help="create the work-state uniqueness constraints (run once per server)").set_defaults(func=cmd_migrate)
@@ -927,10 +1003,36 @@ def main():
     im.add_argument("--file", help="export path; defaults to the home repo's workstate/<product>.json")
     im.set_defaults(func=cmd_import)
 
-    args = ap.parse_args()
-    if not getattr(args, "func", None):
-        ap.print_help()
+    hp = sub.add_parser("help", help="show this overview, or `wf help <command>` for one command's options")
+    hp.add_argument("topic", nargs="?", help="a command name, for its options")
+    hp.set_defaults(func=None)
+
+    return ap, sub
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    ap, sub = build_parser()
+    commands = set(sub.choices)
+
+    # A friendly unknown-command message, in place of argparse's terse "invalid choice". Only when the first
+    # token is a bare word that is not a command: options (-h) and valid commands fall through to argparse,
+    # which still reports a command's own argument errors.
+    if argv and not argv[0].startswith("-") and argv[0] not in commands:
+        bad = argv[0]
+        print(f"wf: unknown command '{bad}'.", file=sys.stderr)
+        near = difflib.get_close_matches(bad, sorted(commands), n=3)
+        if near:
+            print(f"  did you mean: {', '.join(near)}?", file=sys.stderr)
+        print("  run `wf help` for the full list of commands.", file=sys.stderr)
         return 2
+
+    args = ap.parse_args(argv)
+    if getattr(args, "top_help", False) or args.cmd == "help":
+        return _do_help(sub, getattr(args, "topic", None))
+    if not getattr(args, "func", None):
+        print(_overview_text(sub))
+        return 0
     return args.func(args)
 
 

@@ -200,6 +200,7 @@ neoize promote --lessons a,b,c   # move project lessons up into the shared (univ
 The work-state layer has its own CLI, `scripts/wf`, which the `wf_*` tools wrap:
 
 ```
+wf help                               # a grouped overview of every command; `wf help <command>` for one
 wf migrate                            # create the work-state constraints (once per server)
 wf stream S --title "..."             # a stream of work; then create tasks under it
 wf task T --stream S --title "..."    # a task (TODO); start / submit move it along the state machine
