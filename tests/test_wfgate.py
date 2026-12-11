@@ -465,5 +465,27 @@ class TestExternalReviewerGate(unittest.TestCase):
         self.assertEqual(r, [])
 
 
+class TestQueryFailureFinding(unittest.TestCase):
+    def test_no_failures_is_none(self):
+        self.assertIsNone(wfgate.query_failure_finding([]))
+        self.assertIsNone(wfgate.query_failure_finding(None))
+
+    def test_failure_is_high_severity(self):
+        f = wfgate.query_failure_finding(["tasks"])
+        self.assertEqual(f["severity"], "high")
+        self.assertEqual(f["code"], "DRIFT_QUERY_FAILED")
+        self.assertIn("tasks", f["message"])
+
+    def test_names_every_failed_source(self):
+        f = wfgate.query_failure_finding(["tasks", "reviews"])
+        self.assertIn("tasks", f["message"])
+        self.assertIn("reviews", f["message"])
+
+    def test_fails_closed_nonzero_exit(self):
+        # A failed query must drive a nonzero (high) exit, never a clean 0.
+        f = wfgate.query_failure_finding(["escalations"])
+        self.assertEqual(wfgate.drift_exit_code([f]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

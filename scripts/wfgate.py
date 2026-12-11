@@ -131,6 +131,17 @@ def drift_exit_code(findings):
     return 2 if any(f.get("severity") == "high" for f in findings) else 0
 
 
+def query_failure_finding(failed_sources):
+    """A high-severity drift finding when one or more work-state queries failed. The caller fails closed
+    with this instead of letting a failed query collapse to an empty row set that reads as a clean graph.
+    None when nothing failed. Pure."""
+    if not failed_sources:
+        return None
+    return {"code": "DRIFT_QUERY_FAILED", "severity": "high",
+            "message": ("a work-state query failed, so drift cannot be trusted and must not be reported "
+                        f"clean (failed: {', '.join(failed_sources)}); check the graph and re-run")}
+
+
 def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_external_dissent=False):
     """Why task may NOT move to DONE, as a list of human-readable reasons (empty = may proceed). Pure.
     task: {state, ...}; criteria: [{id, text, ...}]; evidences: [{criterionId, ...}]; reviews:
