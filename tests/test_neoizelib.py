@@ -22,6 +22,32 @@ class TestRowParsing(unittest.TestCase):
         text = 'id, title\n"t1", "a title, with a comma"'
         self.assertEqual(neoizelib.rows(text), [{"id": "t1", "title": "a title, with a comma"}])
 
+    def test_rows_unescapes_embedded_quote(self):
+        # cypher-shell escapes a quote inside a value as backslash-quote, not CSV quote-doubling.
+        text = 'id, text\n"t1", "a \\"quoted\\" word"'
+        self.assertEqual(neoizelib.rows(text), [{"id": "t1", "text": 'a "quoted" word'}])
+
+    def test_rows_keeps_row_with_quote_then_comma(self):
+        # Regression: a value holding a quote followed by a comma used to parse to the wrong field
+        # count and be silently dropped, so the DONE gate could miss an acceptance criterion.
+        text = ('id, text, kind\n'
+                '"a", "says \\"hi\\", then go", "test"\n'
+                '"b", "plain", "test"')
+        self.assertEqual(
+            neoizelib.rows(text),
+            [{"id": "a", "text": 'says "hi", then go', "kind": "test"},
+             {"id": "b", "text": "plain", "kind": "test"}],
+        )
+
+    def test_rows_unescapes_embedded_backslash(self):
+        text = 'id, path\n"t1", "a\\\\b"'
+        self.assertEqual(neoizelib.rows(text), [{"id": "t1", "path": "a\\b"}])
+
+    def test_rows_raises_on_field_count_mismatch(self):
+        # A ragged row is a parse failure; fail closed rather than drop it.
+        with self.assertRaises(ValueError):
+            neoizelib.rows('id, text\n"t1", a, b')
+
     def test_rows_empty(self):
         self.assertEqual(neoizelib.rows(""), [])
         self.assertEqual(neoizelib.rows("   "), [])
