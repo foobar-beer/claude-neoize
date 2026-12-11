@@ -617,24 +617,38 @@ def cmd_release_readiness(args):
 
 
 def _gather_drift():
-    """Fetch the work-state rows drift needs across the product read set and return
-    wfgate.drift_findings over them. The ages are computed here so the gate stays pure."""
+    """Fetch the work-state rows drift needs across the product read set and return wfgate.drift_findings
+    over them. A failed query is never swallowed into an empty list that reads as 'no drift': each failure
+    is surfaced as a high-severity DRIFT_QUERY_FAILED finding so the gate fails closed and loud. The ages
+    are computed here so the gate stays pure."""
+    failed = []
+
+    def _rows(label, ok, out):
+        if ok:
+            return nl.rows(out)
+        failed.append(label)
+        return []
+
     ok, out = nl.cypher("MATCH (t:Task) WHERE t.product IN $products "
                         "OPTIONAL MATCH (t)-[:HAS_CRITERION]->(c:AcceptanceCriterion) "
                         "RETURN t.id AS id, t.state AS state, count(c) AS criteriaCount")
-    tasks = nl.rows(out) if ok else []
+    tasks = _rows("tasks", ok, out)
     ok, out = nl.cypher("MATCH (e:Escalation) WHERE e.product IN $products "
                         "RETURN e.id AS id, coalesce(e.taskId,'') AS taskId, "
                         "coalesce(toString(e.resolved),'false') AS resolved, "
                         "coalesce(e.resolvedBy,'') AS resolvedBy, coalesce(e.at,'') AS at")
-    escalations = nl.rows(out) if ok else []
+    escalations = _rows("escalations", ok, out)
     for e in escalations:
         e["ageHours"] = wfgate.age_hours(e.get("at"))
     ok, out = nl.cypher("MATCH (r:Review)-[:OF]->(t:Task) WHERE r.product IN $products "
                         "RETURN t.id AS taskId, r.verdict AS verdict, r.reviewer AS reviewer, "
                         "coalesce(r.at,'') AS at")
-    reviews = nl.rows(out) if ok else []
-    return wfgate.drift_findings(tasks, escalations, reviews, approver=_approver())
+    reviews = _rows("reviews", ok, out)
+    findings = wfgate.drift_findings(tasks, escalations, reviews, approver=_approver())
+    qf = wfgate.query_failure_finding(failed)
+    if qf:
+        findings.insert(0, qf)
+    return findings
 
 
 _DRIFT_UNSEEN = ("context use, usage-pool burn, compaction count, scope negotiation, a lead's topic "
@@ -651,7 +665,8 @@ def cmd_drift(args):
     if args.json:
         print(json.dumps(findings, indent=2))
     elif not findings:
-        print("no drift.")
+        # Clean, but name what the graph cannot see, so 'no drift' is not read as 'nothing is wrong'.
+        print(f"no drift. Note: {_DRIFT_UNSEEN}.")
     else:
         for f in findings:
             print(f"  [{f['severity']:<6}] {f['code']}: {f['message']}")
