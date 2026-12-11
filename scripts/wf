@@ -566,12 +566,34 @@ def cmd_pack(args):
     print(f"  stream: {task['streamId']}")
 
     criteria = _fetch_children(args.task, "AcceptanceCriterion", "HAS_CRITERION", "c.text AS text, c.kind AS kind")
-    evidence = _fetch_children(args.task, "Evidence", "HAS_EVIDENCE", "coalesce(c.criterionId,'') AS criterionId")
-    satisfied = {e.get("criterionId") for e in evidence if e.get("criterionId")}
+    # Fetch the evidence itself, not just which criterion it covers, so the pack shows HOW each criterion is
+    # met and a cross-model reviewer can judge it rather than trusting a bare OK mark.
+    evidence = _fetch_children(args.task, "Evidence", "HAS_EVIDENCE",
+                               "coalesce(c.criterionId,'') AS criterionId, c.kind AS kind, "
+                               "c.ref AS ref, coalesce(c.producedBy,'') AS producedBy")
+    by_criterion, unattached = {}, []
+    for e in evidence:
+        cid = e.get("criterionId")
+        (by_criterion.setdefault(cid, []) if cid else unattached).append(e)
+
+    def _print_evidence(e, indent):
+        by = f" by {e['producedBy']}" if e.get("producedBy") else ""
+        print(f"{indent}evidence ({e.get('kind')}){by}: {e.get('ref')}")
+
     print(f"\n  acceptance criteria ({len(criteria)}):")
     for c in criteria:
-        mark = "OK " if c["id"] in satisfied else "   "
+        evs = by_criterion.get(c["id"], [])
+        mark = "OK " if evs else "   "
         print(f"    [{mark}] {c['id']} ({c.get('kind')}): {c.get('text')}")
+        for e in evs:
+            _print_evidence(e, "        ")
+
+    if unattached:
+        # Evidence recorded on the task but not tied to any criterion must still surface, so nothing recorded
+        # is silently hidden from review.
+        print(f"\n  unattached evidence ({len(unattached)}):")
+        for e in unattached:
+            _print_evidence(e, "    ")
 
     ok, out = nl.cypher("MATCH (t:Task {product:$product, id:$id})-[:DEPENDS_ON]->(d:Task) "
                         "RETURN d.id AS id, d.state AS state, d.title AS title", {"id": args.task})
