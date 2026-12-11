@@ -284,7 +284,7 @@ skills/neoize-migrate/            move existing notes into lessons
 skills/neoize-refresh/            keep the graph current
 skills/neoize-wrap/               end-of-session capture: route what was learned to its one home
 skills/neoize-promote/            move a project lesson up into the shared (universal) layer
-skills/neoize-cypher-help/        print example Cypher tailored to this graph, for the Neo4j Browser
+skills/neoize-cypher-help/        a Cypher primer plus example queries tailored to this graph, for the Neo4j Browser
 hooks/hooks.json                  PreToolUse registration
 hooks/graph-operation-reminder.py the operation reminder (triggers are data, in your .neoize/)
 scripts/neoize                    the CLI
