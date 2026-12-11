@@ -61,6 +61,7 @@ import subprocess
 import sys
 
 import lessonschema
+import wfschema
 
 _HERE = os.path.dirname(os.path.realpath(__file__))   # realpath resolves the ~/.local/bin symlink to the real scripts/ dir
 _PLUGIN_ROOT = os.path.dirname(_HERE)          # scripts/ -> plugin root
@@ -310,8 +311,10 @@ def cmd_load_lessons(args):
 
 def cmd_load_graph(args):
     """Load a project collector's .cypher into the graph, resetting ONLY the structural projection.
-    The knowledge layer (Lesson, Topic, Operation) and any symbol layer (Symbol, File) are preserved,
-    because they are authored or expensive to rebuild. Structural nodes are deleted and rebuilt, so the
+    The knowledge layer (Lesson, Topic, Operation), the symbol layer (Symbol, File) and the work-state
+    layer (Stream, Task and the rest, taken from the schema) are preserved, because they are authored,
+    expensive to rebuild or own their own lifecycle; the work-state is also snapshotted first as a
+    safety net. Structural nodes are deleted and rebuilt, so the
     lesson-to-structural anchors drop with them: re-run `neoize load-lessons` immediately after, which
     the command reminds you to do.
 
@@ -334,15 +337,29 @@ def cmd_load_graph(args):
               f"collector to emit `{{product:$product, id:...}}` in every MERGE key, regenerate it and "
               f"load again. See the migration note in the README.", file=sys.stderr)
         return 1
-    reset = ("MATCH (n {product:$product}) WHERE NOT (n:Lesson OR n:Topic OR n:Operation OR n:Symbol OR n:File) "
-             "DETACH DELETE n;\n")
+    # Snapshot work-state before the reset, so a mis-scope can never cause unrecoverable loss again.
+    # Never delete without a backup: abort the reset if the snapshot fails.
+    snap = subprocess.run([sys.executable, os.path.join(_HERE, "wf"), "export"],
+                          env=dict(os.environ, NEOIZE_PRODUCT=product),
+                          capture_output=True, text=True)
+    if snap.returncode != 0:
+        sys.stderr.write(snap.stdout + snap.stderr)
+        print("Refusing to reset: the work-state snapshot failed, so the reset could lose work-state "
+              "unrecoverably. Fix the export, then retry.", file=sys.stderr)
+        return 1
+    # Preserve the authored layer, the symbol layer and every work-state label the schema defines;
+    # delete only the collector's rebuildable structural projection. Work-state was once omitted here
+    # and a reset wiped a product's Streams and Tasks, so the set is sourced from the schema.
+    preserved = ["Lesson", "Topic", "Operation", "Symbol", "File"] + wfschema.labels()
+    keep = " OR ".join("n:" + lbl for lbl in preserved)
+    reset = "MATCH (n {product:$product}) WHERE NOT (" + keep + ") DETACH DELETE n;\n"
     proc = _cypher(reset + cypher, {"product": product})
     sys.stdout.write(proc.stdout)
     sys.stderr.write(proc.stderr)
     if proc.returncode != 0:
         return proc.returncode
     print(f"Loaded {args.file} for product '{product}'. Structural projection reset; "
-          f"Lesson/Topic/Operation preserved; other products untouched.")
+          f"Lesson/Topic/Operation and work-state preserved; other products untouched.")
     print("Re-run `neoize load-lessons` now, so lesson anchors to structural nodes resolve again.")
     return 0
 
