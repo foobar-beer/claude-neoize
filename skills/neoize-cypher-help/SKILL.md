@@ -30,7 +30,8 @@ paraphrase it: it is the part the user asked for when they could not remember ho
 >
 > - **Nodes** sit in round brackets: `(t:Task)`. The `t` is a short name you pick so you can refer back to that node; `:Task` is its label (the kind of thing). To match on a property, put it in curly braces: `(t:Task {state: 'DONE'})`.
 > - **Relationships** are arrows with the type in square brackets. `(t:Task)-[:HAS_CRITERION]->(c:AcceptanceCriterion)` reads "a Task that HAS_CRITERION an AcceptanceCriterion". The arrow points the way the relationship runs.
-> - **MATCH** is the pattern to find. **WHERE** adds filters the pattern cannot express (ranges, `CONTAINS`, lists). **RETURN** lists the columns. **ORDER BY** sorts them. **LIMIT** caps how many rows come back.
+> - **MATCH** is the pattern to find. **WHERE** adds filters the pattern cannot express (ranges, `CONTAINS`, lists). **RETURN** lists what you want back. **ORDER BY** sorts it. **LIMIT** caps how many rows come back.
+> - **A table or a picture?** `RETURN l.title, t.id` gives a table of values. Name the relationship and return the nodes with it instead (`RETURN l, a, t`) to make the Browser draw a graph with the links. Reach for the picture when you want to see how things connect.
 > - Text values go in single quotes (`'DONE'`). Numbers and `true`/`false` do not.
 > - While you are exploring, end a query with `LIMIT 25` so a large graph does not flood the screen.
 >
@@ -76,6 +77,13 @@ user to run these two lines ONCE in the Browser, after which every query below r
 Knowledge queries then scope with `WHERE n.product IN $products` (the shared+project union); structural
 queries scope with `{product:$product}` (this project only).
 
+Also tell the user how to make the picture readable, because this trips people up: the Browser labels each
+node bubble with one property it picks for the whole label, which is often `product`, the same on every
+bubble, so a graph of Topics reads as a wall of "claude-neoize". This is a viewer setting, not something a
+query can change. Fix it once per label: run any query that returns nodes, click the label chip (for
+example `Topic`) in the legend above the picture, then in the style popup set the caption to `id`. The
+Browser remembers the choice per label.
+
 ## Step 2 - pick real sample values
 
 So every query runs as-is, pull a couple of real ids to drop into the examples: a Topic id
@@ -89,39 +97,63 @@ examples rather than a placeholder.
 Print copy-paste blocks, each with a one-line "what it answers" above it. Group them. Only include a
 group whose nodes/edges exist.
 
-Knowledge queries scope to the union with `$products`; structural queries to `$product` (set once in
-Step 1). The `l.product` column is worth returning on knowledge queries, so the user sees which rows are
-shared and which are this project's.
+Two rules for how the queries are written, both so the result is pleasant to look at:
+
+- **Draw a graph, not a table, whenever the answer is nodes.** Name the relationship in the pattern and
+  RETURN the nodes together with that relationship, for example
+  `MATCH (l:Lesson)-[a:ANCHORS_TO]->(t:Topic ...) RETURN l, a, t`. The Browser then draws the picture with
+  its links, which reads as complete rather than a bare list. Fall back to a table (scalar columns) only
+  when the answer really is a number, a date or a short list to read: a count, the oldest-by-date, a set of
+  verdicts. Say which one it is in the one-liner.
+- **Scope by product.** Knowledge queries span the union with `WHERE n.product IN $products`; work-state and
+  structural queries stay on this project with `{product:$product}`. Return `l.product` on the table-style
+  knowledge queries, so the user sees which rows are shared and which are this project's.
+
+Before the groups, print this short orientation so the reader knows what the graph holds and which query to
+reach for:
+
+> **What is in the graph and where to look**
+>
+> There are two layers.
+> - **Knowledge**, what has been learned. A **Lesson** is one note. A **Topic** groups lessons by subject (verification, git, voice). An **Operation** groups them by action (deploy, open-pr, content-audit). To see a topic with everything on it, run "a topic with all its lessons". For an action, run "an operation with all its lessons". To search by word, run "lessons that mention a term".
+> - **Work-state**, what is being done. A **Stream** holds **Task**s. A Task carries **AcceptanceCriterion**s, the **Evidence** that satisfies them and the **Review**s behind its DONE. An **Escalation** or a **Blocker** hangs off a Task that is stuck. To see the board, run "every stream with its tasks". For one task's gate, run "a task with its criteria and evidence". For who reviewed it, run "every review on a task".
+> - To just look at the shape, run a whole-picture query at the end.
 
 **Knowledge layer (always, if any Lesson exists), union of shared and this project:**
-- every Topic and how many lessons it carries (the map of what the graph knows)
-- all lessons on one topic (use a real topic id): `MATCH (l:Lesson)-[:ANCHORS_TO]->(t:Topic {id:'<real>'}) WHERE l.product IN $products AND t.product IN $products RETURN l.product, l.title, l.body`
-- all lessons for one operation (use a real op id)
-- lessons that mention a term the user cares about: `MATCH (l:Lesson) WHERE l.product IN $products AND l.body CONTAINS '<term>' RETURN l.product, l.title, l.body`
-- the oldest lessons (reconcile candidates): order by `prov_date`
+- every Topic and how many lessons it carries, the map of what the graph knows (a table, it is a count): `MATCH (l:Lesson)-[:ANCHORS_TO]->(t:Topic) WHERE l.product IN $products AND t.product IN $products RETURN t.id, count(l) AS lessons ORDER BY lessons DESC`
+- a topic with all its lessons, drawn (use a real topic id): `MATCH (l:Lesson)-[a:ANCHORS_TO]->(t:Topic {id:'<real-topic>'}) WHERE l.product IN $products RETURN l, a, t`
+- an operation with all its lessons, drawn (use a real operation id): `MATCH (l:Lesson)-[a:ANCHORS_TO]->(o:Operation {id:'<real-op>'}) WHERE l.product IN $products RETURN l, a, o`
+- lessons that mention a term you care about, with what they anchor to (change the term): `MATCH (l:Lesson)-[a:ANCHORS_TO]->(x) WHERE l.product IN $products AND l.body CONTAINS '<term>' RETURN l, a, x`
+- the oldest lessons, reconcile candidates (a table, you want the dates): `MATCH (l:Lesson) WHERE l.product IN $products RETURN l.product, l.title, l.prov_date ORDER BY l.prov_date LIMIT 15`
 
 **Work-state layer (only when a `Task` node exists), this project only:** the tasks, their gates and the
 reviews behind a DONE. Drop in the real Task id from Step 2 where `'<task>'` appears.
-- the board, every task with its state: `MATCH (t:Task {product:$product}) RETURN t.id, t.state, t.title ORDER BY t.state`
-- the tasks in each stream: `MATCH (s:Stream {product:$product})-[:HAS_TASK]->(t:Task) RETURN s.id, t.id, t.state`
-- a task's acceptance criteria and how much evidence each one has: `MATCH (t:Task {product:$product, id:'<task>'})-[:HAS_CRITERION]->(c:AcceptanceCriterion) OPTIONAL MATCH (e:Evidence)-[:SATISFIES]->(c) RETURN c.text, count(e) AS evidence`
-- every review on a task, newest first, so you see who passed and who dissented: `MATCH (r:Review)-[:OF]->(t:Task {product:$product, id:'<task>'}) RETURN r.reviewer, r.verdict, r.at ORDER BY r.at DESC`
-- the external second opinions (a reviewer outside the Claude family, Grok today) with their verdicts: `MATCH (r:Review {product:$product}) WHERE NOT any(fam IN ['claude','opus','sonnet','haiku','fable'] WHERE toLower(r.reviewer) CONTAINS fam) RETURN r.taskId, r.reviewer, r.verdict, r.at ORDER BY r.at DESC`
-- the high-risk tasks, the ones a bigger-task external review is required on before DONE: `MATCH (t:Task {product:$product}) WHERE t.highRisk = true RETURN t.id, t.state`
-- a DONE task with no acceptance criteria, the vacuous-pass hole the gate now closes (expect no rows): `MATCH (t:Task {product:$product}) WHERE t.state='DONE' AND NOT (t)-[:HAS_CRITERION]->() RETURN t.id`
-- open escalations, an unresolved ask waiting on the owner: `MATCH (e:Escalation {product:$product})-[:OF_TASK]->(t:Task) WHERE coalesce(e.resolved,false)=false RETURN t.id, e.reason`
-- what blocks a task: `MATCH (t:Task {product:$product})-[:BLOCKED_BY]->(b:Blocker) RETURN t.id, b.reason`
+- the board, every stream with its tasks, drawn: `MATCH (s:Stream {product:$product})-[h:HAS_TASK]->(t:Task) RETURN s, h, t`
+- a task with its criteria and the evidence satisfying each, drawn: `MATCH (t:Task {product:$product, id:'<task>'})-[hc:HAS_CRITERION]->(c:AcceptanceCriterion) OPTIONAL MATCH (e:Evidence)-[sat:SATISFIES]->(c) RETURN t, hc, c, sat, e`
+- every review on a task, newest first, so you see who passed and who dissented (a table, you want the verdicts): `MATCH (r:Review)-[:OF]->(t:Task {product:$product, id:'<task>'}) RETURN r.reviewer, r.verdict, r.at ORDER BY r.at DESC`
+- the external second opinions outside the Claude family, Grok today, with their verdicts (a table): `MATCH (r:Review {product:$product}) WHERE NOT any(fam IN ['claude','opus','sonnet','haiku','fable'] WHERE toLower(r.reviewer) CONTAINS fam) RETURN r.taskId, r.reviewer, r.verdict, r.at ORDER BY r.at DESC`
+- the high-risk tasks, the ones a bigger-task external review is required on before DONE (a table): `MATCH (t:Task {product:$product}) WHERE t.highRisk = true RETURN t.id, t.state`
+- a DONE task with no acceptance criteria, the vacuous-pass hole the gate now closes, expect no rows (a table): `MATCH (t:Task {product:$product}) WHERE t.state='DONE' AND NOT (t)-[:HAS_CRITERION]->() RETURN t.id`
+- open escalations waiting on the owner, with their task, drawn: `MATCH (e:Escalation {product:$product})-[o:OF_TASK]->(t:Task) WHERE coalesce(e.resolved,false)=false RETURN e, o, t`
+- what blocks a task, drawn: `MATCH (t:Task {product:$product})-[b:BLOCKED_BY]->(bl:Blocker) RETURN t, b, bl`
 
 **Structural layer (only for the labels/edges that exist), this project only:** for each relationship type
-present, show one traversal in plain terms, for example "which <From> is linked to which <To>":
-`MATCH (a:<FromLabel> {product:$product})-[:<REL>]->(b:<ToLabel> {product:$product}) RETURN a.id, b.id`. If
-a transitive dependency-style edge exists (a self-referential edge on one label, e.g. DEPENDS_ON), show a
-blast-radius walk: `MATCH (x {product:$product, id:'<real>'})<-[:<REL>*]-(d {product:$product}) RETURN DISTINCT d.id`.
-If the structural nodes carry lessons, show how to pull the lessons for a node:
-`MATCH (l:Lesson {product:$product})-[:ANCHORS_TO]->({product:$product, id:'<real>'}) RETURN l.title, l.body`.
+present, draw one traversal, naming the relationship, for example "which <From> links to which <To>":
+`MATCH (a:<FromLabel> {product:$product})-[r:<REL>]->(b:<ToLabel> {product:$product}) RETURN a, r, b`. If a
+transitive dependency-style edge exists (a self-referential edge on one label, e.g. DEPENDS_ON), draw a
+blast-radius walk as a path: `MATCH path = (x {product:$product, id:'<real>'})<-[:<REL>*]-(d {product:$product}) RETURN path`.
+If the structural nodes carry lessons, draw the lessons for a node:
+`MATCH (l:Lesson {product:$product})-[a:ANCHORS_TO]->(n {product:$product, id:'<real>'}) RETURN l, a, n`.
+
+**The whole picture (for a demo, or a look at the shape):**
+- everything in this project plus the shared layer it draws on, as one graph: `MATCH (n)-[r]->(m) WHERE n.product IN $products AND m.product IN $products RETURN n, r, m`
+- just the work-state (wf) graph for this project: `MATCH (n {product:$product})-[r]->(m {product:$product}) WHERE any(lbl IN labels(n)+labels(m) WHERE lbl IN ['Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) RETURN n, r, m`
+
+If a whole-picture query returns more nodes than the Browser draws at once (its default cap is 300), raise
+it in the Browser settings under "Initial Node Display", or add a `LIMIT` to the query.
 
 **Schema overview (always):** the whole-graph shape, for orientation:
-`CALL db.schema.visualization()` and the label-count query from Step 1.
+`CALL db.schema.visualization()`, plus the label-count query from Step 1.
 
 ## Finish
 
