@@ -133,22 +133,35 @@ def cypher(query, params=None, timeout=30, use_container=None):
 
 def rows(text):
     """Parse cypher-shell --format plain output into a list of dicts. The first line is the comma-joined
-    header; each later line is one row, with string values double-quoted CSV-style, so csv.reader (with
-    skipinitialspace, since the separator is comma-space) handles embedded commas and quotes. Empty output
-    is no rows. Collection values (lists, maps) do not round-trip through this and should not be returned
-    by queries that will be parsed here; return flat scalar columns instead."""
+    header; each later line is one row, with string values double-quoted. cypher-shell escapes a quote
+    inside a value as backslash-quote and a backslash as a double backslash, so the reader is configured
+    for backslash escaping (doublequote off, escapechar backslash), not CSV quote-doubling. Without that,
+    a value holding a quote followed by a comma parses to the wrong number of fields: the misread comma
+    becomes a field separator. skipinitialspace handles the comma-space between fields. A quoted value may
+    span physical lines (an embedded newline); csv.reader keeps it as one record. Empty output is no rows.
+    Collection values (lists, maps) do not round-trip through this and must not be returned by queries
+    parsed here; return flat scalar columns instead.
+
+    A row whose field count does not match the header is a parse failure, not a row to skip. Returning
+    partial data here once let the DONE gate pass a task while one acceptance criterion, dropped in
+    parsing, was invisible to it. So this now raises rather than drop a row: the gate and every other
+    reader fail closed instead of silently losing a record."""
     text = (text or "").strip()
     if not text:
         return []
-    reader = csv.reader(io.StringIO(text), skipinitialspace=True)
+    reader = csv.reader(io.StringIO(text), skipinitialspace=True, doublequote=False, escapechar="\\")
     parsed = list(reader)
     if not parsed:
         return []
     header = parsed[0]
     out = []
     for r in parsed[1:]:
-        if len(r) == len(header):
-            out.append(dict(zip(header, r)))
+        if len(r) != len(header):
+            raise ValueError(
+                "cypher-shell output row parsed to %d fields, header has %d: %r. Refusing to drop it; "
+                "a query parsed here must return flat scalar columns." % (len(r), len(header), r)
+            )
+        out.append(dict(zip(header, r)))
     return out
 
 
