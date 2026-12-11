@@ -144,8 +144,9 @@ A task moves through a fixed state machine, `TODO -> IN_PROGRESS -> IN_REVIEW ->
   all of these hold:
   - the task is in review;
   - every acceptance criterion has evidence of how it was met;
-  - a `pass` review exists from a model other than the one that implemented the task;
-  - a diff scan of the change finds no provisional-work markers (a `TODO`, a `NotImplemented`, a `.skip`, a "for now").
+  - a `pass` review exists from a Claude-family model other than the one that implemented the task;
+  - a diff scan of the change finds no provisional-work markers (a `TODO`, a `NotImplemented`, a `.skip`, a "for now");
+  - a bigger task (a diff over the threshold, or one flagged high-risk) also carries a current external review. An external reviewer is a second opinion from outside the Claude family. It never counts as the cross-model pass. Its dissent blocks until addressed or waived with `wf done --allow-external-dissent --reason`.
 - **DEFERRED** goes only through `wf defer`, which refuses unless a resolution approved by the configured
   approver exists for the task. The approver is `NEOIZE_APPROVER` (or `approver` in project.json, default
   `owner`), so parking work is a human decision on the record and no agent approves its own deferral.
@@ -205,6 +206,7 @@ wf migrate                            # create the work-state constraints (once 
 wf stream S --title "..."             # a stream of work; then create tasks under it
 wf task T --stream S --title "..."    # a task (TODO); start / submit move it along the state machine
 wf done T --diff-file D               # the gate: DONE only with evidence, a cross-model pass review, a clean diff
+                                      #   a bigger task also needs an external review; waive its dissent with --allow-external-dissent --reason
 wf defer T --reason R --approved-by owner   # only with an approved escalation on record (approver is configurable)
 wf backup                             # export work-state then commit and push the private home repo
 wf import                             # restore work-state from the export and re-derive relationships

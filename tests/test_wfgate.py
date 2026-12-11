@@ -351,5 +351,119 @@ class TestAgeHours(unittest.TestCase):
         self.assertEqual(latest["b"]["verdict"], "pass")
 
 
+class TestReviewerFamily(unittest.TestCase):
+    def test_claude_family_names(self):
+        for name in ("opus", "sonnet", "haiku", "fable", "claude-opus-4-8", "claude-sonnet-5-5"):
+            self.assertTrue(wfgate.is_claude_family(name), name)
+            self.assertFalse(wfgate.is_external_reviewer(name), name)
+
+    def test_external_names(self):
+        for name in ("grok", "grok-2", "gemini", "gemini-2.5-pro", "gpt-5", "", None):
+            self.assertTrue(wfgate.is_external_reviewer(name), name)
+            self.assertFalse(wfgate.is_claude_family(name), name)
+
+    def test_case_insensitive(self):
+        self.assertTrue(wfgate.is_claude_family("Claude-OPUS"))
+        self.assertTrue(wfgate.is_external_reviewer("GROK"))
+
+
+class TestBiggerTask(unittest.TestCase):
+    def test_added_line_count_ignores_headers_and_context(self):
+        diff = ("+++ b/f.py\n"
+                "+added one\n"
+                " context\n"
+                "-removed\n"
+                "+added two\n")
+        self.assertEqual(wfgate.added_line_count(diff), 2)
+
+    def test_added_line_count_empty(self):
+        self.assertEqual(wfgate.added_line_count(""), 0)
+        self.assertEqual(wfgate.added_line_count(None), 0)
+
+    def test_high_risk_is_always_bigger(self):
+        self.assertTrue(wfgate.is_bigger_task("", high_risk=True, threshold=1000))
+
+    def test_diff_over_threshold_is_bigger(self):
+        diff = "".join(f"+line {i}\n" for i in range(10))
+        self.assertTrue(wfgate.is_bigger_task(diff, high_risk=False, threshold=5))
+
+    def test_small_diff_is_not_bigger(self):
+        diff = "".join(f"+line {i}\n" for i in range(3))
+        self.assertFalse(wfgate.is_bigger_task(diff, high_risk=False, threshold=5))
+
+
+class TestExternalReviewerGate(unittest.TestCase):
+    """The external second-opinion rules on the DONE gate: an external pass never satisfies the
+    cross-model requirement, an external dissent is waivable, and a bigger task must have attempted one."""
+    def _crit(self):
+        return [{"id": "c1"}], [{"criterionId": "c1"}]
+
+    def _task(self, implementerModel="opus"):
+        return {"id": "t1", "state": "IN_REVIEW", "implementerModel": implementerModel}
+
+    def test_external_pass_alone_does_not_satisfy_cross_model(self):
+        # Only Grok passed; no Claude-family reviewer. DONE must still block.
+        crit, ev = self._crit()
+        rev = [{"verdict": "pass", "reviewer": "grok", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev)
+        self.assertTrue(any("does not satisfy the cross-model pass" in x for x in r))
+
+    def test_external_dissent_blocks_without_waiver(self):
+        # Claude passed cross-model, but Grok dissents and there is no waiver.
+        crit, ev = self._crit()
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"},
+               {"verdict": "fail", "reviewer": "grok", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev)
+        self.assertTrue(any("external reviewer 'grok' last returned fail" in x for x in r))
+        # The Claude cross-model pass is satisfied, so the ONLY blocker is the external dissent.
+        self.assertEqual(len(r), 1)
+
+    def test_external_dissent_waived_passes(self):
+        # Same as above but the waiver is set: the external dissent no longer blocks.
+        crit, ev = self._crit()
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"},
+               {"verdict": "needs-changes", "reviewer": "grok", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev, allow_external_dissent=True)
+        self.assertEqual(r, [])
+
+    def test_external_dissent_waiver_does_not_waive_claude_dissent(self):
+        # The waiver is only for the external second opinion; a Claude-family dissent still hard blocks.
+        crit, ev = self._crit()
+        rev = [{"verdict": "needs-changes", "reviewer": "sonnet", "implementerModel": "opus"},
+               {"verdict": "fail", "reviewer": "grok", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev, allow_external_dissent=True)
+        self.assertTrue(any("last returned needs-changes" in x and "sonnet" in x for x in r))
+
+    def test_bigger_task_without_external_review_blocks(self):
+        # A Claude cross-model pass is present, but the bigger-task rule needs a recorded external review.
+        crit, ev = self._crit()
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev, bigger_task=True)
+        self.assertTrue(any("external review is required" in x for x in r))
+
+    def test_small_task_without_external_review_is_fine(self):
+        # The same reviews on a small task do not require an external review.
+        crit, ev = self._crit()
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        self.assertEqual(wfgate.done_blockers(self._task(), crit, ev, rev, bigger_task=False), [])
+
+    def test_bigger_task_inconclusive_external_satisfies_existence(self):
+        # An inconclusive external review is not a pass and not a dissent, but it is a recorded attempt,
+        # so it satisfies the bigger-task existence rule and does not block.
+        crit, ev = self._crit()
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"},
+               {"verdict": "inconclusive", "reviewer": "grok", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev, bigger_task=True)
+        self.assertEqual(r, [])
+
+    def test_bigger_task_happy_path_with_external_pass(self):
+        # Claude cross-model pass plus a clean external pass on a bigger task: no blockers.
+        crit, ev = self._crit()
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"},
+               {"verdict": "pass", "reviewer": "grok", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, ev, rev, bigger_task=True)
+        self.assertEqual(r, [])
+
+
 if __name__ == "__main__":
     unittest.main()
