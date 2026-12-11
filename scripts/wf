@@ -426,6 +426,8 @@ def cmd_done(args):
         return 1
     if getattr(args, "allow_markers", False) and not args.reason:
         return _die("--allow-markers requires --reason explaining why the markers are acceptable")
+    if getattr(args, "allow_external_dissent", False) and not args.reason:
+        return _die("--allow-external-dissent requires --reason explaining why the dissent is acceptable")
     task = _fetch_task(args.task)
     if not task:
         return _die(f"no Task '{args.task}'")
@@ -441,6 +443,18 @@ def cmd_done(args):
                                "coalesce(c.criterionId,'') AS criterionId, c.kind AS kind")
     reviews = _fetch_reviews(args.task)
 
+    # A bigger task (flagged high-risk, or a diff over the threshold) must carry a current external second
+    # opinion, and an external dissent is waivable with --allow-external-dissent. Both are decided by the
+    # pure gate; the CLI only supplies the inputs and records any waiver that is used.
+    high_risk = str(task.get("highRisk", "")).strip().lower() in ("true", "1", "yes")
+    bigger = wfgate.is_bigger_task(diff_text, high_risk, args.bigger_threshold)
+    allow_ext = getattr(args, "allow_external_dissent", False)
+    latest_reviews = wfgate._latest_by_reviewer(reviews)
+    ext_dissent = [r for r in latest_reviews.values()
+                   if wfgate.is_external_reviewer(r.get("reviewer"))
+                   and r.get("verdict") in ("fail", "needs-changes")]
+    ext_waived = bool(ext_dissent) and allow_ext
+
     # The diff floor is a heuristic, not a correctness gate. --allow-markers waives it for this task, but
     # only the floor: every other requirement below still blocks. A waiver is never silent.
     waived = bool(diff_findings) and getattr(args, "allow_markers", False)
@@ -450,7 +464,8 @@ def cmd_done(args):
     if diff_findings and not waived:
         reasons.append(f"diff scan found {len(diff_findings)} provisional-work marker(s): "
                        + ", ".join(markers))
-    reasons += wfgate.done_blockers(task, criteria, evidence, reviews)
+    reasons += wfgate.done_blockers(task, criteria, evidence, reviews,
+                                    bigger_task=bigger, allow_external_dissent=allow_ext)
 
     if reasons:
         print(f"wf: REFUSED to mark task '{args.task}' DONE. Unmet requirements:", file=sys.stderr)
@@ -459,29 +474,53 @@ def cmd_done(args):
         print("Nothing was written. Address each item, then re-run.", file=sys.stderr)
         return 1
 
+    # Record the evidence BEFORE the transition, and fail closed if a write is rejected: DONE must never
+    # proceed while the evidence that justifies it is missing. A rejected write (a schema violation, a
+    # graph error) stops here loudly rather than leaving a DONE task with no record of why.
+    def _record_evidence(kind, ref):
+        ev_id = _uid("ev")
+        ok, out = _merge_node("Evidence", ev_id, {"taskId": args.task, "kind": kind, "ref": ref, "at": _now()})
+        if not _ok(ok, out):
+            return None
+        ok, out = _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", ev_id)
+        return ev_id if _ok(ok, out) else None
+
     if waived:
         # Record the waiver, not a clean scan: the markers are real and the reason stands beside them.
         print(f"wf: diff scan found {len(diff_findings)} marker(s) WAIVED by --allow-markers: "
               + ", ".join(markers), file=sys.stderr)
         print(f"     reason: {args.reason}", file=sys.stderr)
-        wid = _uid("ev")
-        _merge_node("Evidence", wid, {"taskId": args.task, "kind": "diff",
-                    "ref": f"diff scan WAIVED for {os.path.basename(args.diff_file)}: "
-                           f"{len(diff_findings)} marker(s) ({', '.join(markers)}); reason: {args.reason}",
-                    "at": _now()})
-        _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", wid)
+        if _record_evidence("diff",
+                f"diff scan WAIVED for {os.path.basename(args.diff_file)}: "
+                f"{len(diff_findings)} marker(s) ({', '.join(markers)}); reason: {args.reason}") is None:
+            return _die("could not record the diff-waiver evidence; task NOT marked DONE")
     else:
-        eid = _uid("ev")
-        _merge_node("Evidence", eid, {"taskId": args.task, "kind": "diff",
-                    "ref": f"clean diff scan of {os.path.basename(args.diff_file)}", "at": _now()})
-        _merge_rel("Task", args.task, "HAS_EVIDENCE", "Evidence", eid)
+        if _record_evidence("diff", f"clean diff scan of {os.path.basename(args.diff_file)}") is None:
+            return _die("could not record the clean-diff evidence; task NOT marked DONE")
+
+    if ext_waived:
+        # The external dissent is real: record the waiver and the dissenting verdicts beside its reason,
+        # never a clean note. The Claude cross-model pass was still required and met. kind=manual, since a
+        # lead override is a manual judgement; the verdicts and reason live in the ref.
+        findings_note = "; ".join(f"{r.get('reviewer')}={r.get('verdict')}" for r in ext_dissent)
+        print(f"wf: external review dissent WAIVED by --allow-external-dissent: {findings_note}",
+              file=sys.stderr)
+        print(f"     reason: {args.reason}", file=sys.stderr)
+        if _record_evidence("manual",
+                f"external review dissent WAIVED ({findings_note}); reason: {args.reason}") is None:
+            return _die("could not record the external-dissent waiver evidence; task NOT marked DONE")
 
     ok, msg = _transition(args.task, "DONE")
     if not ok:
         return _die(msg)
     scan_note = f"diff markers waived ({len(diff_findings)})" if waived else "diff clean"
+    ext_latest = [r for r in latest_reviews.values() if wfgate.is_external_reviewer(r.get("reviewer"))]
+    ext_note = ""
+    if ext_latest:
+        verdicts = ", ".join(f"{r.get('reviewer')}={r.get('verdict')}" for r in ext_latest)
+        ext_note = f", external review: {verdicts}" + (" (dissent waived)" if ext_waived else "")
     print(f"task '{args.task}' DONE. {len(criteria)} criteria satisfied, "
-          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), {scan_note}.")
+          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), {scan_note}{ext_note}.")
     return 0
 
 
@@ -902,7 +941,10 @@ def build_parser():
     r = sub.add_parser("review", help="record a review verdict")
     r.add_argument("--task", required=True)
     r.add_argument("--reviewer", required=True, help="reviewing model id, or grok")
-    r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes"])
+    r.add_argument("--verdict", required=True, choices=["pass", "fail", "needs-changes", "inconclusive"],
+                   help="inconclusive records an external reviewer that refused or returned an "
+                        "unparseable reply: it is not a pass and not a dissent, but it is a recorded "
+                        "attempt that satisfies a bigger task's external-review requirement")
     r.add_argument("--implementer",
                    help="fallback only: the model that implemented the work. The gate prefers the task's "
                         "own implementerModel (set by the implementer at wf start --model); pass this only "
@@ -970,7 +1012,18 @@ def build_parser():
                          "marker detector's own test fixtures. Every other gate requirement still holds, "
                          "the waived markers are printed, and the waiver with its reason is recorded as "
                          "Evidence on the task.")
-    dn.add_argument("--reason", help="why the waived markers are acceptable (required with --allow-markers)")
+    dn.add_argument("--allow-external-dissent", dest="allow_external_dissent", action="store_true",
+                    help="waive an external reviewer's dissent (fail or needs-changes) for this task "
+                         "(needs --reason). The external review is a second opinion and never satisfies "
+                         "the Claude cross-model pass, so every other gate requirement still holds; the "
+                         "dissenting verdicts and the waiver reason are recorded as Evidence on the task.")
+    dn.add_argument("--bigger-threshold", dest="bigger_threshold", type=int,
+                    default=wfgate.DEFAULT_BIGGER_TASK_LINES,
+                    help=f"added-line count above which a task counts as bigger and needs a current "
+                         f"external review (default {wfgate.DEFAULT_BIGGER_TASK_LINES}; a high-risk task "
+                         f"is always bigger)")
+    dn.add_argument("--reason", help="why the waived markers or external dissent are acceptable "
+                                     "(required with --allow-markers or --allow-external-dissent)")
     dn.set_defaults(func=cmd_done)
 
     op = sub.add_parser("open", help="list open tasks (not DONE or DEFERRED)")

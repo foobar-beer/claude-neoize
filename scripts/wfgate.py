@@ -53,6 +53,27 @@ def scan_diff(diff_text, markers=None):
     return findings
 
 
+# A task big enough to warrant an external second opinion: flagged high-risk, or a diff that adds more
+# than this many lines. The threshold is a default the caller may override.
+DEFAULT_BIGGER_TASK_LINES = 150
+
+
+def added_line_count(diff_text):
+    """Number of added lines in a unified diff (lines starting with a single '+', not the '+++' header).
+    Pure."""
+    n = 0
+    for line in (diff_text or "").splitlines():
+        if line.startswith("+") and not line.startswith("+++"):
+            n += 1
+    return n
+
+
+def is_bigger_task(diff_text, high_risk=False, threshold=DEFAULT_BIGGER_TASK_LINES):
+    """Whether a task needs an external second opinion: it is flagged high-risk, or its diff adds more
+    than `threshold` lines. Pure, so the gate stays testable and the CLI only supplies the inputs."""
+    return bool(high_risk) or added_line_count(diff_text) > threshold
+
+
 def parse_iso(s):
     """An ISO-8601 timestamp as an aware datetime (UTC assumed when naive), or None when it will not
     parse. Pure. A None return is a parse FAILURE the caller must surface, never silently treat as clean."""
@@ -74,6 +95,25 @@ def age_hours(iso, now=None):
     return ((now or datetime.now(timezone.utc)) - dt).total_seconds() / 3600.0
 
 
+# Reviewer families. The cross-model DONE pass must come from a Claude-family reviewer on a different
+# model than the implementer. Any reviewer whose name carries none of these tokens is treated as an
+# external second opinion (Grok today, another vendor tomorrow): it is recorded and surfaced, but it
+# never satisfies the cross-model pass. Reviewer names are model ids, so an allowlist of family tokens
+# is stable where a denylist of external vendors would rot.
+CLAUDE_FAMILY_TOKENS = ("claude", "opus", "sonnet", "haiku", "fable")
+
+
+def is_claude_family(reviewer):
+    """True when the reviewer name denotes a Claude-family model. Pure, case-insensitive."""
+    name = str(reviewer or "").lower()
+    return any(tok in name for tok in CLAUDE_FAMILY_TOKENS)
+
+
+def is_external_reviewer(reviewer):
+    """True when the reviewer is an external second opinion (not Claude-family). Pure."""
+    return not is_claude_family(reviewer)
+
+
 def _latest_by_reviewer(reviews):
     """The most recent Review from each reviewer, keyed by reviewer name. 'at' is an ISO timestamp from
     one producer; a review with no parsable 'at' sorts oldest, so a dated review always supersedes an
@@ -91,11 +131,16 @@ def drift_exit_code(findings):
     return 2 if any(f.get("severity") == "high" for f in findings) else 0
 
 
-def done_blockers(task, criteria, evidences, reviews):
+def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_external_dissent=False):
     """Why task may NOT move to DONE, as a list of human-readable reasons (empty = may proceed). Pure.
     task: {state, ...}; criteria: [{id, text, ...}]; evidences: [{criterionId, ...}]; reviews:
     [{verdict, reviewer, implementerModel}]. The caller runs the diff scan and the tests and records their
-    outcome as evidence rows before calling this, so the function itself stays pure."""
+    outcome as evidence rows before calling this, so the function itself stays pure.
+
+    bigger_task: when True (diff over the threshold or a high-risk task) a current external review must
+    exist before DONE, so the second-opinion step cannot be silently skipped. allow_external_dissent:
+    when True an external reviewer's dissent is waived (the caller records the waiver and findings as
+    Evidence). Neither affects the Claude-family cross-model pass, which is always required."""
     reasons = []
     state = task.get("state")
     if state != "IN_REVIEW":
@@ -124,14 +169,39 @@ def done_blockers(task, criteria, evidences, reviews):
     # fail from the same reviewer supersedes must not satisfy the gate, and an outstanding objection
     # blocks DONE until a later pass resolves it.
     latest = _latest_by_reviewer(reviews)
+
+    # A Claude-family reviewer's dissent is a hard block, resolved only by a later pass from that same
+    # reviewer and never waived. An external reviewer's dissent is a second opinion and routes to the
+    # waivable path below, so it is surfaced but does not hard block.
     for r in latest.values():
-        if r.get("verdict") in ("fail", "needs-changes"):
+        if is_claude_family(r.get("reviewer")) and r.get("verdict") in ("fail", "needs-changes"):
             reasons.append(f"reviewer '{r.get('reviewer')}' last returned {r.get('verdict')}, which is "
                            f"unresolved; it must be superseded by a later pass from that reviewer")
-    current_pass = [r for r in latest.values() if r.get("verdict") == "pass"]
-    if not current_pass:
-        reasons.append("no current Review with verdict=pass exists (each reviewer counts only by their "
-                       "latest verdict; a pass superseded by a later fail does not count)")
+
+    # External second opinion (Grok today, another vendor later). On a bigger task a current external
+    # review must exist at all, so the step cannot be silently skipped; an inconclusive result satisfies
+    # that, since the attempt was made and recorded. An external dissent (fail or needs-changes) does not
+    # hard block, but it is never ignored: DONE refuses until it is addressed or waived.
+    ext_latest = [r for r in latest.values() if is_external_reviewer(r.get("reviewer"))]
+    if bigger_task and not ext_latest:
+        reasons.append("this is a bigger task (diff over the threshold or flagged high-risk), so a current "
+                       "external review is required before DONE (run grok-review); an inconclusive result "
+                       "also satisfies this")
+    ext_dissent = [r for r in ext_latest if r.get("verdict") in ("fail", "needs-changes")]
+    if ext_dissent and not allow_external_dissent:
+        worst = ext_dissent[0]
+        reasons.append(f"external reviewer '{worst.get('reviewer')}' last returned {worst.get('verdict')}; "
+                       f"a second opinion dissent does not hard block but is not ignored either, so DONE "
+                       f"refuses until it is addressed or waived with wf done --allow-external-dissent "
+                       f"--reason")
+
+    # The cross-model pass is Claude-family only: an external review never satisfies it.
+    claude_pass = [r for r in latest.values()
+                   if r.get("verdict") == "pass" and is_claude_family(r.get("reviewer"))]
+    if not claude_pass:
+        reasons.append("no current Review with verdict=pass from a Claude-family reviewer exists (each "
+                       "reviewer counts only by their latest verdict; a pass superseded by a later fail "
+                       "does not count, and an external second opinion does not satisfy the cross-model pass)")
     else:
         # Fail closed: a pass counts toward the cross-model requirement only when the implementer model
         # is known AND differs from the reviewer. The task's own implementerModel is authoritative,
@@ -144,10 +214,10 @@ def done_blockers(task, criteria, evidences, reviews):
         def _impl_of(review):
             return task_impl or review.get("implementerModel")
 
-        cross = [r for r in current_pass
+        cross = [r for r in claude_pass
                  if r.get("reviewer") and _impl_of(r) and r.get("reviewer") != _impl_of(r)]
         if not cross:
-            if all(not _impl_of(r) for r in current_pass):
+            if all(not _impl_of(r) for r in claude_pass):
                 reasons.append("no implementer model is recorded, so a different-model review cannot be "
                                "proven; record it on the task with wf start --model <model> (preferred) "
                                "or on the review with wf review --implementer <model>")
