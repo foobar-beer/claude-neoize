@@ -146,11 +146,18 @@ If the structural nodes carry lessons, draw the lessons for a node:
 `MATCH (l:Lesson {product:$product})-[a:ANCHORS_TO]->(n {product:$product, id:'<real>'}) RETURN l, a, n`.
 
 **The whole picture (for a demo, or a look at the shape):**
-- everything in this project plus the shared layer it draws on, as one graph: `MATCH (n)-[r]->(m) WHERE n.product IN $products AND m.product IN $products RETURN n, r, m`
+- show me everything, the authored graph (knowledge and work-state together) as one view, with the large machine-generated structural layer left out so it does not swamp the draw: `MATCH (n)-[r]->(m) WHERE n.product IN $products AND m.product IN $products AND any(lbl IN labels(n) WHERE lbl IN ['Lesson','Topic','Operation','Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) AND any(lbl IN labels(m) WHERE lbl IN ['Lesson','Topic','Operation','Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) RETURN n, r, m LIMIT 300`
+- the knowledge map, backbone first: every Topic and Operation this project knows, with the lessons pinned on each (an OPTIONAL match, so a topic with no lessons yet still shows): `MATCH (a) WHERE (a:Topic OR a:Operation) AND a.product IN $products OPTIONAL MATCH (l:Lesson)-[r:ANCHORS_TO]->(a) WHERE l.product IN $products RETURN a, r, l`
 - just the work-state (wf) graph for this project: `MATCH (n {product:$product})-[r]->(m {product:$product}) WHERE any(lbl IN labels(n)+labels(m) WHERE lbl IN ['Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) RETURN n, r, m`
 
-If a whole-picture query returns more nodes than the Browser draws at once (its default cap is 300), raise
-it in the Browser settings under "Initial Node Display", or add a `LIMIT` to the query.
+The structural layer is left out of the "show me everything" draw on purpose: it runs to many thousands of
+symbols and DECLARES edges, far past what the Browser shows at once, so drawing it raw would bury the
+knowledge and the work-state under code structure. For its shape use the schema overview below. For a slice
+use the structural-layer queries above with a real id. To include a raw structural sample anyway, drop the
+two label filters from the first query and keep the `LIMIT`.
+
+If any query returns more nodes than the Browser draws at once (its default cap is 300), raise the cap in
+the Browser settings under "Initial Node Display", or keep the `LIMIT` and narrow the pattern.
 
 **Schema overview (always):** the whole-graph shape, for orientation:
 `CALL db.schema.visualization()`, plus the label-count query from Step 1.
