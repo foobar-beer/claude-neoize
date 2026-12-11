@@ -62,7 +62,7 @@ import sys
 
 import lessonschema
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
+_HERE = os.path.dirname(os.path.realpath(__file__))   # realpath resolves the ~/.local/bin symlink to the real scripts/ dir
 _PLUGIN_ROOT = os.path.dirname(_HERE)          # scripts/ -> plugin root
 
 # The reserved product id for the universal layer: knowledge that holds for all work with Claude on this
