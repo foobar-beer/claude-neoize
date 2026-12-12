@@ -61,6 +61,7 @@ import subprocess
 import sys
 
 import lessonschema
+import neoizelock
 import wfschema
 
 _HERE = os.path.dirname(os.path.realpath(__file__))   # realpath resolves the ~/.local/bin symlink to the real scripts/ dir
@@ -210,6 +211,19 @@ def _cypher(script, params=None):
     return subprocess.run(cmd, input=script, text=True, capture_output=True, check=False)
 
 
+def _lock_cypher(query, params=None):
+    """Adapt _cypher's CompletedProcess to the (ok, text) contract neoizelock expects: stdout on success
+    (parsed as rows), the error text on failure (checked for the constraint violation that means held).
+    Using the same runner the writes use puts the lock in the same container as the work it guards."""
+    proc = _cypher(query, params)
+    ok = proc.returncode == 0
+    return ok, (proc.stdout if ok else (proc.stderr or proc.stdout or "")).strip()
+
+
+def _lock_log(msg):
+    print(msg, file=sys.stderr)
+
+
 # ----------------------------------------------------------------------------- lifecycle
 def _published_ports(compose):
     """The host ports the compose publishes for the Browser (7474) and Bolt (7687), so `up` can print the
@@ -337,6 +351,16 @@ def cmd_load_graph(args):
               f"collector to emit `{{product:$product, id:...}}` in every MERGE key, regenerate it and "
               f"load again. See the migration note in the README.", file=sys.stderr)
         return 1
+    # Serialize the destructive reset-and-rebuild through the in-graph lock, so a concurrent apply cannot
+    # delete this product's structure between our delete and our rebuild, or reload lessons against it
+    # mid-rebuild. Reentrant by env token: when apply holds the lock and calls this, we do not re-lock.
+    with neoizelock.held(cypher=_lock_cypher, log=_lock_log):
+        return _load_graph_locked(args, product, cypher)
+
+
+def _load_graph_locked(args, product, cypher):
+    """The reset-and-load critical section of load-graph, run under the in-graph apply lock. Split out so
+    the lock wraps the whole section without indenting every line."""
     # Snapshot work-state before the reset, so a mis-scope can never cause unrecoverable loss again.
     # Never delete without a backup: abort the reset if the snapshot fails.
     snap = subprocess.run([sys.executable, os.path.join(_HERE, "wf"), "export"],
@@ -847,7 +871,6 @@ def cmd_apply(args):
       5. always-on - regenerate the scope:always block in the rules file (project.json "rules_file",
                      default CLAUDE.md), but only when it already carries the markers. A project adopts the
                      block once with `neoize always-on --write`; apply keeps it current from then on."""
-    from argparse import Namespace
     # The step headers print from this process while the sub-steps write to stdout directly, so keep the
     # two in order by flushing this process's prints on every newline.
     try:
@@ -858,6 +881,18 @@ def cmd_apply(args):
     if not _container_running(container):
         print(f"Neo4j container '{container}' is not running. Start it with: neoize up", file=sys.stderr)
         return 1
+    # Serialize the entire apply through the in-graph lock (neoizelock): two sessions must not interleave
+    # one's structural reset with another's rebuild, lesson reload or shared-layer write, and a shared or
+    # remote Neo4j then coordinates every client, which a host-local lock could not. The lock is reentrant
+    # by env token, so the load-graph step below (which also takes it) does not deadlock against this one.
+    with neoizelock.held(cypher=_lock_cypher, log=_lock_log):
+        return _apply_locked(args, container)
+
+
+def _apply_locked(args, container):
+    """The body of apply, run while the in-graph apply lock is held. Split out only so the lock wraps the
+    whole pipeline as one critical section without indenting every step."""
+    from argparse import Namespace
     product = _product()
     prune = not args.no_prune
     print(f"Applying everything to the graph for product '{product}' ({_mode()} mode).\n")

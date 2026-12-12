@@ -171,7 +171,7 @@ whole graph by calling tools, with nothing on PATH and no script for the human t
 - `sync_queries`: re-sync `.neoize/queries` from the plugin templates (queries only; dry by default).
 - `promote_lessons`: move a project lesson up into the universal `shared` layer.
 - `load_shared`: load the universal lessons store into product=shared.
-- `apply`: end of work, apply everything (structure, symbols, lessons, shared) to the graph in one pass.
+- `apply`: end of work, apply everything (structure, symbols, lessons, shared) to the graph in one pass. Concurrent applies serialize through a lock that lives in the graph itself, so even a shared or remote Neo4j lets only one rebuild run at a time and a crashed holder's lock is reclaimed after a timeout.
 - The `wf_*` tools drive the work-state layer: `wf_status`, `wf_open`, `wf_pack` read it; `wf_stream`,
   `wf_task`, `wf_criterion`, `wf_evidence`, `wf_review`, `wf_start`, `wf_submit`, `wf_escalate` build it;
   `wf_done` and `wf_defer` are the two gates.
