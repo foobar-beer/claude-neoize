@@ -39,9 +39,48 @@ class TestRowParsing(unittest.TestCase):
              {"id": "b", "text": "plain", "kind": "test"}],
         )
 
-    def test_rows_unescapes_embedded_backslash(self):
-        text = 'id, path\n"t1", "a\\\\b"'
+    def test_rows_keeps_literal_backslash(self):
+        # cypher-shell --format plain does NOT double a backslash: a value holding one backslash
+        # is emitted with one backslash (verified against the live shell). So a single backslash
+        # must round-trip as a single backslash, not be halved as CSV backslash-escaping would.
+        text = 'id, path\n"t1", "a\\b"'
         self.assertEqual(neoizelib.rows(text), [{"id": "t1", "path": "a\\b"}])
+
+    def test_rows_roundtrips_real_criterion_with_backslash_quote_and_commas(self):
+        # Regression for the wf done / wf pack crash (ValueError: row parsed to N fields, header
+        # has M) on a real acceptance criterion. The exact cypher-shell --format plain
+        # serialization of a value that holds literal backslash-quote pairs plus several commas:
+        # the quote is escaped as \" and the backslash is left literal, so the stored \" prints
+        # as \\". The embedded commas must stay inside the one quoted field, not split it.
+        serialized = ('id, text\n'
+                      '"ac-a3bc0f58", ".claude-plugin/plugin.json parses against the Claude Code '
+                      'plugin schema: name is \\\\"plainvoice\\\\", version 0.1.0, and author, '
+                      'homepage and repository carry no personal name and no product name."')
+        self.assertEqual(
+            neoizelib.rows(serialized),
+            [{"id": "ac-a3bc0f58",
+              "text": ('.claude-plugin/plugin.json parses against the Claude Code plugin schema: '
+                       'name is \\"plainvoice\\", version 0.1.0, and author, homepage and '
+                       'repository carry no personal name and no product name.')}],
+        )
+
+    def test_rows_roundtrips_real_criterion_quote_word_and_many_commas(self):
+        # Second real triggering value: a backslash-quoted word deep in a long comma-rich text.
+        serialized = ('id, text\n'
+                      '"ac-clean", "content:audit implements the seven reading levels, spawns a '
+                      'fresh auditor agent that did not write the draft, runs the two controls '
+                      '(planted positive fire plus a negative known-good control), emits a '
+                      'per-unit artifact, reports denominators and never the word \\\\"clean\\\\", '
+                      'and re-audits a repair."')
+        self.assertEqual(
+            neoizelib.rows(serialized),
+            [{"id": "ac-clean",
+              "text": ('content:audit implements the seven reading levels, spawns a fresh auditor '
+                       'agent that did not write the draft, runs the two controls (planted '
+                       'positive fire plus a negative known-good control), emits a per-unit '
+                       'artifact, reports denominators and never the word \\"clean\\", and '
+                       're-audits a repair.')}],
+        )
 
     def test_rows_raises_on_field_count_mismatch(self):
         # A ragged row is a parse failure; fail closed rather than drop it.

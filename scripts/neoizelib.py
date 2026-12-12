@@ -12,8 +12,6 @@ Connection comes from the environment, with local defaults matching the shipped 
   NEOIZE_PRODUCT overrides the resolved product; NEOIZE_HOME overrides the shared server location.
 No credential is ever logged or returned; it is handed straight to cypher-shell.
 """
-import csv
-import io
 import json
 import os
 import subprocess
@@ -131,31 +129,85 @@ def cypher(query, params=None, timeout=30, use_container=None):
     return True, proc.stdout.strip()
 
 
+def _plain_records(text):
+    """Split cypher-shell --format plain output into records, each a list of raw field strings, by
+    reversing that format's quoting exactly rather than trusting a general CSV dialect.
+
+    cypher-shell's plain format, verified against the live shell, joins a row's fields with a
+    comma-space. A string field is wrapped in double quotes; inside it each double quote is escaped
+    as backslash-quote and every other character, a backslash included, is left literal. Crucially it
+    does NOT double a backslash, so an earlier reading of this output as backslash-escaped CSV was
+    wrong twice over. It halved a literal backslash. On a value holding a backslash-quote pair it lost
+    the quote's escape, so the following comma split the field and the row's column count no longer
+    matched the header. A non-string field (a number, NULL) is bare. A quoted field may hold
+    commas and embedded newlines, so a record can span physical lines; only a newline met outside
+    quotes ends a record. Collection values (lists, maps) are not representable here and must not be
+    returned by queries parsed through rows(); return flat scalar columns instead."""
+    records = []
+    record = []
+    field = []
+    in_quotes = False
+    open_field = False  # a field is currently being accumulated (even an empty bare one)
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if in_quotes:
+            if c == "\\" and i + 1 < n and text[i + 1] == '"':
+                field.append('"')      # backslash-quote is an escaped quote -> one literal quote
+                i += 2
+            elif c == '"':
+                in_quotes = False       # the field's closing quote
+                i += 1
+            else:
+                field.append(c)         # any other char, backslash included, is literal
+                i += 1
+            continue
+        if c == '"':
+            in_quotes = True
+            open_field = True
+            i += 1
+        elif c in "\n\r":
+            if open_field or record:
+                record.append("".join(field))
+                records.append(record)
+                record, field, open_field = [], [], False
+            i += 1
+        elif c == "," and i + 1 < n and text[i + 1] == " ":
+            record.append("".join(field))  # comma-space field separator
+            field, open_field = [], False
+            i += 2
+        elif c == ",":
+            record.append("".join(field))
+            field, open_field = [], False
+            i += 1
+        else:
+            field.append(c)
+            open_field = True
+            i += 1
+    if open_field or record:
+        record.append("".join(field))
+        records.append(record)
+    return records
+
+
 def rows(text):
-    """Parse cypher-shell --format plain output into a list of dicts. The first line is the comma-joined
-    header; each later line is one row, with string values double-quoted. cypher-shell escapes a quote
-    inside a value as backslash-quote and a backslash as a double backslash, so the reader is configured
-    for backslash escaping (doublequote off, escapechar backslash), not CSV quote-doubling. Without that,
-    a value holding a quote followed by a comma parses to the wrong number of fields: the misread comma
-    becomes a field separator. skipinitialspace handles the comma-space between fields. A quoted value may
-    span physical lines (an embedded newline); csv.reader keeps it as one record. Empty output is no rows.
-    Collection values (lists, maps) do not round-trip through this and must not be returned by queries
-    parsed here; return flat scalar columns instead.
+    """Parse cypher-shell --format plain output into a list of dicts. The first record is the header;
+    each later record is one row. _plain_records reverses cypher-shell's quoting so a value holding
+    quotes, backslashes and commas round-trips intact. Empty output is no rows.
 
     A row whose field count does not match the header is a parse failure, not a row to skip. Returning
     partial data here once let the DONE gate pass a task while one acceptance criterion, dropped in
-    parsing, was invisible to it. So this now raises rather than drop a row: the gate and every other
+    parsing, was invisible to it. So this raises rather than drop a row: the gate and every other
     reader fail closed instead of silently losing a record."""
     text = (text or "").strip()
     if not text:
         return []
-    reader = csv.reader(io.StringIO(text), skipinitialspace=True, doublequote=False, escapechar="\\")
-    parsed = list(reader)
-    if not parsed:
+    records = _plain_records(text)
+    if not records:
         return []
-    header = parsed[0]
+    header = records[0]
     out = []
-    for r in parsed[1:]:
+    for r in records[1:]:
         if len(r) != len(header):
             raise ValueError(
                 "cypher-shell output row parsed to %d fields, header has %d: %r. Refusing to drop it; "
