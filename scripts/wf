@@ -863,6 +863,80 @@ def cmd_import(args):
     return 0
 
 
+# --------------------------------------------------------------------------- rename-product (relabel)
+def cmd_rename_product(args):
+    """Relabel every work-state node from one product to another in place, by rewriting the product
+    property on each node. This is the sanctioned way to migrate a product's work-state when the product
+    is renamed, so the move never needs a direct graph write outside this CLI.
+
+    It writes nothing until it is safe. The live uniqueness constraint keys each label on (product, id),
+    so a node whose id already exists under the target product would collide. For every label the first
+    pass lists the ids present under BOTH the source and the target; if any exist it refuses, prints the
+    clashing ids per label and exits non-zero without touching the graph. An empty source (no work-state
+    node under it across every label) is a no-op that says so and exits 0.
+
+    The rewrite is a plain product-property update per label, so it is idempotent and reversible by
+    construction. Rerunning the same rename moves nothing once it is done; running it with --from and --to
+    swapped undoes it."""
+    if not _require_container():
+        return 1
+    src, dst = args.src, args.dst
+    if src == dst:
+        return _die(f"--from and --to are the same product '{src}', nothing to rename")
+
+    # Pass 1: read the source ids per label and detect any id already taken under the target. No write
+    # happens in this pass, so a refusal leaves the graph exactly as it was.
+    src_ids = {}
+    collisions = {}
+    for label in WORKSTATE_LABELS:
+        ok, out = nl.cypher(f"MATCH (n:{label}) WHERE n.product=$src RETURN n.id AS id", {"src": src})
+        if not _ok(ok, out):
+            return 1
+        ids = [r["id"] for r in nl.rows(out)]
+        src_ids[label] = ids
+        if not ids:
+            continue
+        ok, out = nl.cypher(f"MATCH (n:{label}) WHERE n.product=$dst AND n.id IN $ids RETURN n.id AS id",
+                            {"dst": dst, "ids": ids})
+        if not _ok(ok, out):
+            return 1
+        clash = sorted(r["id"] for r in nl.rows(out))
+        if clash:
+            collisions[label] = clash
+
+    total_src = sum(len(ids) for ids in src_ids.values())
+    if total_src == 0:
+        print(f"rename-product: no work-state nodes under product '{src}', nothing to rename.")
+        return 0
+
+    if collisions:
+        print(f"wf: rename-product refused. Product '{dst}' already holds work-state ids that '{src}' "
+              f"also uses, so relabelling would break the (product, id) key:", file=sys.stderr)
+        for label in WORKSTATE_LABELS:
+            if label in collisions:
+                print(f"  {label}: {', '.join(collisions[label])}", file=sys.stderr)
+        print("wf: nothing was changed. Resolve the id clash or pick a different target.", file=sys.stderr)
+        return 1
+
+    # Pass 2: relabel each label in place. Safe now that no id collides under the target.
+    moved = []
+    total = 0
+    for label in WORKSTATE_LABELS:
+        n = len(src_ids[label])
+        if n == 0:
+            continue
+        ok, out = nl.cypher(f"MATCH (n:{label}) WHERE n.product=$src SET n.product=$dst",
+                            {"src": src, "dst": dst})
+        if not _ok(ok, out):
+            return 1
+        moved.append((label, n))
+        total += n
+
+    summary = ", ".join(f"{n} {label}" for label, n in moved)
+    print(f"rename-product: {src} -> {dst}: moved {summary} ({total} nodes)")
+    return 0
+
+
 # --------------------------------------------------------------------------- help
 # The overview groups the commands by who runs them and what they do. Command names live here; each
 # command's one-line blurb is read back from the real subparsers (see _help_map), so the overview can never
@@ -876,6 +950,7 @@ _COMMAND_GROUPS = [
     ("Gates (a claim must pass to land)", ["scan-diff", "done"]),
     ("Inspect", ["open", "pack", "status", "drift", "release-readiness"]),
     ("Back up and restore", ["export", "backup", "import"]),
+    ("Maintenance", ["rename-product"]),
     ("Help", ["help"]),
 ]
 
@@ -1092,6 +1167,14 @@ def build_parser():
     im = sub.add_parser("import", help="restore work-state from a JSON export (re-derives relationships)")
     im.add_argument("--file", help="export path; defaults to the home repo's workstate/<product>.json")
     im.set_defaults(func=cmd_import)
+
+    rp = sub.add_parser("rename-product",
+                        help="relabel every work-state node from one product to another in place")
+    rp.add_argument("--from", dest="src", required=True, metavar="SRC",
+                    help="the current product whose work-state nodes are relabelled")
+    rp.add_argument("--to", dest="dst", required=True, metavar="DST",
+                    help="the product the nodes move to (must not already hold a clashing id)")
+    rp.set_defaults(func=cmd_rename_product)
 
     hp = sub.add_parser("help", help="show this overview, or `wf help <command>` for one command's options")
     hp.add_argument("topic", nargs="?", help="a command name, for its options")
