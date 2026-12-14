@@ -85,10 +85,9 @@ def _neoize_dir():
 
 
 def _project_json():
-    try:
-        return json.load(open(os.path.join(_neoize_dir(), "project.json"), encoding="utf-8"))
-    except Exception:
-        return {}
+    # Through neoizelib, the ONE reader of project.json, so the server-home exclusion applies here too and
+    # _product / _mode / _container never adopt a stray ~/.neoize/project.json.
+    return neoizelib.project_json()
 
 
 def _mode():
@@ -552,9 +551,13 @@ def cmd_product(args):
             print("mode must be 'global' or 'project'.", file=sys.stderr)
             return 1
         nd = _neoize_dir()
-        if os.path.realpath(nd) == os.path.realpath(_shared_dir()):
-            print(f"Refusing to write a product into the neoize server home ({nd}). You are not inside a "
-                  f"project: run this from the repo or workspace whose .neoize should hold the product, "
+        # Refuse when the resolved location is AT or INSIDE the server home, not only when it is the
+        # parent. From the server home itself the resolver falls back to it and nd becomes a nested
+        # server-home/.neoize, which a parent-only check would miss and then create.
+        home = _shared_dir()
+        if neoizelib._within(nd, home) or neoizelib._within(_project_dir(), home):
+            print(f"Refusing to write a product into the neoize server home ({home}). You are not inside "
+                  f"a project: run this from the repo or workspace whose .neoize should hold the product, "
                   f"or set NEOIZE_HOME elsewhere. The server home is never a project.", file=sys.stderr)
             return 1
         os.makedirs(nd, exist_ok=True)

@@ -414,6 +414,54 @@ class TestServerHomeNotCaptured(_ResolveBase):
         self.assertIn("server home", err.getvalue())
         self.assertFalse(os.path.isfile(os.path.join(home_neoize, "project.json")))
 
+    def _server_home_with_stray(self):
+        """A server home holding a stray project.json, plus NEOIZE_HOME pointed at it. Returns (homedir,
+        home_neoize)."""
+        homedir = os.path.join(self.tmp, "fakehome")
+        home_neoize = os.path.join(homedir, ".neoize")
+        os.makedirs(home_neoize)
+        with open(os.path.join(home_neoize, "project.json"), "w", encoding="utf-8") as fh:
+            json.dump({"product": "server-home-product"}, fh)
+        os.environ["NEOIZE_HOME"] = home_neoize
+        return homedir, home_neoize
+
+    def test_stray_not_adopted_when_claude_project_dir_is_server_home_parent(self):
+        # Hole 1: the walk finds no ancestor, so project_dir falls back to CLAUDE_PROJECT_DIR. If that is
+        # the server-home parent, the fallback must still not read its stray project.json.
+        homedir, _ = self._server_home_with_stray()
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        os.chdir(empty)
+        os.environ["CLAUDE_PROJECT_DIR"] = homedir
+        self.assertNotEqual(nl.product(), "server-home-product")
+        # every delegating reader agrees
+        self.assertNotEqual(neoize_cli._product(), "server-home-product")
+        self.assertNotEqual(neoize_mcp._product(), "server-home-product")
+        self.assertNotEqual(hook._product(), "server-home-product")
+
+    def test_stray_not_adopted_when_cwd_is_server_home_parent(self):
+        # Hole 1 via cwd: fallback lands on the cwd when CLAUDE_PROJECT_DIR is unset.
+        homedir, _ = self._server_home_with_stray()
+        os.chdir(homedir)
+        self.assertNotEqual(nl.product(), "server-home-product")
+        self.assertEqual(nl.project_json(), {})
+
+    def test_product_set_refuses_when_cwd_is_the_server_home(self):
+        # Hole 2: from the server home itself project_dir falls back to it and the target .neoize is a
+        # nested server-home/.neoize, which the parent-only guard missed and then created.
+        homedir, home_neoize = self._server_home_with_stray()
+        os.remove(os.path.join(home_neoize, "project.json"))  # start clean so a write would be visible
+        os.chdir(home_neoize)
+        args = types.SimpleNamespace(set="sneaky-product", mode=None)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = neoize_cli.cmd_product(args)
+        self.assertEqual(code, 1)
+        self.assertIn("server home", err.getvalue())
+        # neither the server home nor a nested server-home/.neoize got a project.json
+        self.assertFalse(os.path.isfile(os.path.join(home_neoize, "project.json")))
+        self.assertFalse(os.path.isfile(os.path.join(home_neoize, ".neoize", "project.json")))
+
 
 if __name__ == "__main__":
     unittest.main()

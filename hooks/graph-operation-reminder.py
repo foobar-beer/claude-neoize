@@ -66,26 +66,31 @@ def _project_dir():
     server home, so even then the hook resolves the ancestor rather than the old cwd-only miss."""
     if neoizelib is not None:
         return neoizelib.project_dir()
-    home = None
-    try:
-        home = os.path.realpath(os.environ.get("NEOIZE_HOME")
-                                or os.path.join(os.path.expanduser("~"), ".neoize"))
-    except OSError:
-        pass
     for start in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")):
         if not start:
             continue
         cur = os.path.abspath(start)
         while True:
             cand = os.path.join(cur, ".neoize")
-            if os.path.isfile(os.path.join(cand, "project.json")) and (
-                    home is None or os.path.realpath(cand) != home):
+            if os.path.isfile(os.path.join(cand, "project.json")) and not _fallback_is_server_home(cand):
                 return cur
             parent = os.path.dirname(cur)
             if parent == cur:
                 break
             cur = parent
     return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+
+
+def _fallback_is_server_home(neoize_path):
+    """Fallback-only: True if a candidate .neoize is the server home or inside it, so the inline walk and
+    the inline project.json read skip it exactly as neoizelib does when the shared lib is available."""
+    try:
+        home = os.path.realpath(os.environ.get("NEOIZE_HOME")
+                                or os.path.join(os.path.expanduser("~"), ".neoize"))
+        rp = os.path.realpath(neoize_path)
+    except OSError:
+        return False
+    return rp == home or rp.startswith(home + os.sep)
 
 
 def _triggers_path():
@@ -129,8 +134,11 @@ def _read_products():
 def _project_json():
     if neoizelib is not None:
         return neoizelib.project_json()
+    nd = os.path.join(_project_dir(), ".neoize")
+    if _fallback_is_server_home(nd):
+        return {}
     try:
-        return json.load(open(os.path.join(_project_dir(), ".neoize", "project.json"), encoding="utf-8"))
+        return json.load(open(os.path.join(nd, "project.json"), encoding="utf-8"))
     except Exception:
         return {}
 

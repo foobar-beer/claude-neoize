@@ -91,10 +91,9 @@ def _neoize_dir():
 
 
 def _project_json():
-    try:
-        return json.load(open(os.path.join(_neoize_dir(), "project.json"), encoding="utf-8"))
-    except Exception:
-        return {}
+    # Through neoizelib, the ONE reader of project.json, so the server-home exclusion applies to the
+    # read-scope product the MCP binds and it never adopts a stray ~/.neoize/project.json.
+    return neoizelib.project_json()
 
 
 def _product():
