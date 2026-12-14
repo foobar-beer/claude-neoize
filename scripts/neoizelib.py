@@ -34,17 +34,26 @@ def _neoize_root(start):
 
     Walking up (not just checking `start` itself) is what lets a product resolve the same from the repo
     root, a repo subdirectory, a linked git worktree, or a child repo nested inside a multi-repo workspace
-    whose `.neoize` sits at the workspace root. A `.neoize` without a `project.json` is not a project
-    (the global ~/.neoize server home is one such), so it is skipped and the walk keeps climbing."""
+    whose `.neoize` sits at the workspace root. A `.neoize` without a `project.json` is not a project, so
+    it is skipped and the walk keeps climbing. The global neoize server home (`~/.neoize`, or NEOIZE_HOME)
+    is never a project either, even if a `project.json` was written into it by mistake: capturing it would
+    make every repo under $HOME with no nearer project read and write that stray product, so it is skipped
+    explicitly rather than by the absence of a `project.json`."""
     if not start:
         return None
     try:
         cur = os.path.abspath(start)
     except OSError:
         return None
+    try:
+        home = os.path.realpath(shared_dir())
+    except OSError:
+        home = None
     while True:
-        if os.path.isfile(os.path.join(cur, ".neoize", "project.json")):
-            return cur
+        cand = os.path.join(cur, ".neoize")
+        if os.path.isfile(os.path.join(cand, "project.json")):
+            if home is None or os.path.realpath(cand) != home:
+                return cur
         parent = os.path.dirname(cur)
         if parent == cur:
             return None

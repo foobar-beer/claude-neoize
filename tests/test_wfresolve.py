@@ -33,9 +33,18 @@ import unittest
 from importlib.machinery import SourceFileLoader
 
 _SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
+_HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
 sys.path.insert(0, _SCRIPTS)
 import neoizelib as nl  # noqa: E402
 wf = SourceFileLoader("wf", os.path.join(_SCRIPTS, "wf")).load_module()  # noqa: E402
+
+# The other consumers of the shared resolver, loaded so a test exercises them directly (not only
+# neoizelib), which is what catches a pasted copy drifting from the one resolver.
+neoize_cli = SourceFileLoader("neoize_cli", os.path.join(_SCRIPTS, "neoize")).load_module()  # noqa: E402
+neoize_mcp = SourceFileLoader("neoize_mcp", os.path.join(_SCRIPTS, "neoize-mcp")).load_module()  # noqa: E402
+load_lessons = SourceFileLoader("load_lessons", os.path.join(_SCRIPTS, "load-lessons")).load_module()  # noqa: E402
+hook = SourceFileLoader("graph_op_reminder",
+                        os.path.join(_HOOKS, "graph-operation-reminder.py")).load_module()  # noqa: E402
 
 
 def _old_project_dir():
@@ -65,7 +74,7 @@ def _seed_file(dir_, name="README.md"):
 class _ResolveBase(unittest.TestCase):
     def setUp(self):
         self._cwd = os.getcwd()
-        self._env = {k: os.environ.get(k) for k in ("NEOIZE_PRODUCT", "CLAUDE_PROJECT_DIR")}
+        self._env = {k: os.environ.get(k) for k in ("NEOIZE_PRODUCT", "CLAUDE_PROJECT_DIR", "NEOIZE_HOME")}
         os.environ.pop("NEOIZE_PRODUCT", None)
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="wfresolve-"))
@@ -294,6 +303,116 @@ class TestReviewPersistsFromWorktree(_ResolveBase):
         code, out, err = self._review()
         self.assertEqual(code, 0, err)
         self.assertEqual(self.graph.reviews[0]["product"], "cff-test")
+
+
+class TestConsumersUseSharedResolver(_ResolveBase):
+    """finding 2: the CLI, the MCP server, the lessons loader and the hook must resolve through the ONE
+    shared resolver, so a copy cannot drift from wf while the suite stays green. Each consumer is driven
+    directly in the multi-repo layout, not only neoizelib."""
+
+    def setUp(self):
+        super().setUp()
+        self.workspace = os.path.join(self.tmp, "CosmicFreedomFunk")
+        os.makedirs(self.workspace)
+        _write_project(self.workspace, "cff-test")
+        self.child = os.path.join(self.workspace, "cff-web")
+        os.makedirs(self.child)
+        _git(["init", "-q"], self.child)
+
+    def test_cli_resolves_ancestor_product(self):
+        os.chdir(self.child)
+        self.assertEqual(neoize_cli._product(), "cff-test")
+
+    def test_mcp_resolves_ancestor_product(self):
+        os.chdir(self.child)
+        self.assertEqual(neoize_mcp._product(), "cff-test")
+
+    def test_load_lessons_resolves_ancestor_product(self):
+        os.chdir(self.child)
+        self.assertEqual(load_lessons._product(), "cff-test")
+
+    def test_hook_resolves_ancestor_product_and_read_union(self):
+        os.chdir(self.child)
+        self.assertEqual(hook._product(), "cff-test")
+        self.assertEqual(hook._read_products(), ["shared", "cff-test"])
+        self.assertEqual(hook._project_json().get("product"), "cff-test")
+
+    def test_consumers_call_the_one_project_dir_not_a_copy(self):
+        # Drift guard: force the shared resolver to a sentinel and prove every consumer returns it, which
+        # it can only do by calling neoizelib.project_dir rather than reimplementing the walk.
+        os.chdir(self.child)
+        sentinel = os.path.join(self.workspace, "sentinel")
+        saved = nl.project_dir
+        nl.project_dir = lambda: sentinel
+        try:
+            self.assertEqual(neoize_cli._project_dir(), sentinel)
+            self.assertEqual(neoize_mcp._project_dir(), sentinel)
+            self.assertEqual(hook._project_dir(), sentinel)
+        finally:
+            nl.project_dir = saved
+
+
+class TestServerHomeNotCaptured(_ResolveBase):
+    """finding 3: the global neoize server home (~/.neoize or NEOIZE_HOME) is never a project, even if a
+    project.json ends up there, and the write path refuses to create one there."""
+
+    def test_server_home_project_json_is_not_captured(self):
+        homedir = os.path.join(self.tmp, "fakehome")
+        home_neoize = os.path.join(homedir, ".neoize")
+        os.makedirs(home_neoize)
+        with open(os.path.join(home_neoize, "project.json"), "w", encoding="utf-8") as fh:
+            json.dump({"product": "server-home-product"}, fh)
+        os.environ["NEOIZE_HOME"] = home_neoize
+        child = os.path.join(homedir, "somerepo")
+        os.makedirs(child)
+        os.chdir(child)
+        # The walk must climb past the server home, never capture its stray product.
+        self.assertNotEqual(nl.product(), "server-home-product")
+        self.assertIsNone(nl._neoize_root(child))
+
+    def test_bare_neoize_without_project_json_is_skipped(self):
+        ws = os.path.join(self.tmp, "ws")
+        os.makedirs(ws)
+        _write_project(ws, "ws-test")
+        mid = os.path.join(ws, "mid")
+        os.makedirs(os.path.join(mid, ".neoize"))  # a bare .neoize, no project.json
+        os.chdir(mid)
+        self.assertEqual(nl.product(), "ws-test")
+
+    def test_cwd_beats_claude_project_dir(self):
+        a = os.path.join(self.tmp, "A")
+        os.makedirs(a)
+        _write_project(a, "A-test")
+        b = os.path.join(self.tmp, "B")
+        os.makedirs(b)
+        _write_project(b, "B-test")
+        os.chdir(a)
+        os.environ["CLAUDE_PROJECT_DIR"] = b
+        self.assertEqual(nl.product(), "A-test")
+
+    def test_claude_project_dir_used_when_cwd_has_no_project(self):
+        b = os.path.join(self.tmp, "B")
+        os.makedirs(b)
+        _write_project(b, "B-test")
+        nowhere = os.path.join(self.tmp, "nowhere")
+        os.makedirs(nowhere)
+        os.chdir(nowhere)
+        os.environ["CLAUDE_PROJECT_DIR"] = b
+        self.assertEqual(nl.product(), "B-test")
+
+    def test_product_set_refuses_to_write_into_server_home(self):
+        homedir = os.path.join(self.tmp, "fakehome")
+        home_neoize = os.path.join(homedir, ".neoize")
+        os.makedirs(home_neoize)
+        os.environ["NEOIZE_HOME"] = home_neoize
+        os.chdir(homedir)  # no project ancestor, so the resolver falls back to cwd == the server home
+        args = types.SimpleNamespace(set="sneaky-product", mode=None)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = neoize_cli.cmd_product(args)
+        self.assertEqual(code, 1)
+        self.assertIn("server home", err.getvalue())
+        self.assertFalse(os.path.isfile(os.path.join(home_neoize, "project.json")))
 
 
 if __name__ == "__main__":

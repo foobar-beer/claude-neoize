@@ -71,45 +71,19 @@ _HERE = os.path.dirname(os.path.abspath(__file__))     # the plugin's scripts/ d
 _CLI = os.path.join(_HERE, "neoize")                   # the bundled CLI the control tools reuse
 _WF = os.path.join(_HERE, "wf")                        # the work-state CLI the wf_* tools reuse
 
+sys.path.insert(0, _HERE)
+import neoizelib  # noqa: E402  the ONE product resolver, shared with the CLI, wf and the hook
+
 # A read query must not carry any of these write clauses. Word-boundary matched, case-insensitive.
 WRITE_CLAUSE = re.compile(
     r"\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|FOREACH|LOAD\s+CSV)\b", re.IGNORECASE)
 
 
-def _cwd():
-    try:
-        return os.getcwd()
-    except OSError:
-        return None
-
-
-def _neoize_root(start):
-    """The nearest directory at or above `start` whose `.neoize` holds a `project.json`, or None. Walking
-    up (not just checking `start`) lets a product resolve the same from a repo subdirectory, a linked git
-    worktree or a child repo of a multi-repo workspace whose `.neoize` sits at the workspace root. A
-    `.neoize` without a `project.json` (the global ~/.neoize server home) is not a project, so it is
-    skipped. Kept in step with neoizelib.project_dir so the CLI, the MCP server and wf resolve alike."""
-    if not start:
-        return None
-    try:
-        cur = os.path.abspath(start)
-    except OSError:
-        return None
-    while True:
-        if os.path.isfile(os.path.join(cur, ".neoize", "project.json")):
-            return cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            return None
-        cur = parent
-
-
 def _project_dir():
-    for start in (_cwd(), os.environ.get("CLAUDE_PROJECT_DIR")):
-        root = _neoize_root(start)
-        if root is not None:
-            return root
-    return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    # ONE resolver, neoizelib.project_dir: walks up from the cwd (then CLAUDE_PROJECT_DIR) to the nearest
+    # ancestor .neoize/project.json and skips the server home. The MCP server calls it rather than keeping
+    # its own copy, so the read-scope product it binds matches what the CLI, wf and the hook resolve.
+    return neoizelib.project_dir()
 
 
 def _neoize_dir():
