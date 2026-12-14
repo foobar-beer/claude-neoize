@@ -22,7 +22,51 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN_ROOT = os.path.dirname(_HERE)  # scripts/ -> plugin root
 
 
+def _cwd():
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
+def _neoize_root(start):
+    """The nearest directory at or above `start` whose `.neoize` holds a `project.json`, or None.
+
+    Walking up (not just checking `start` itself) is what lets a product resolve the same from the repo
+    root, a repo subdirectory, a linked git worktree, or a child repo nested inside a multi-repo workspace
+    whose `.neoize` sits at the workspace root. A `.neoize` without a `project.json` is not a project
+    (the global ~/.neoize server home is one such), so it is skipped and the walk keeps climbing."""
+    if not start:
+        return None
+    try:
+        cur = os.path.abspath(start)
+    except OSError:
+        return None
+    while True:
+        if os.path.isfile(os.path.join(cur, ".neoize", "project.json")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
 def project_dir():
+    """The project root whose `.neoize/project.json` scopes this run.
+
+    Resolved by walking UP to the nearest ancestor that holds one, first from the current directory and
+    then from CLAUDE_PROJECT_DIR. That upward walk is the whole point: a product resolves the same from
+    the repo root, a subdirectory, a linked git worktree, or a child repo of a multi-repo workspace whose
+    `.neoize` lives at the workspace root, not only from the directory that directly contains `.neoize`.
+    The cwd is tried first so a tool that sets its subprocess cwd to the repo under review (grok-review)
+    resolves that repo's product even when CLAUDE_PROJECT_DIR still points at the launching session.
+    NEOIZE_PRODUCT overrides the product outright in product(). When no ancestor is a neoize project the
+    starting directory is returned unchanged, which keeps the old fallback to the git repo name or the
+    directory name."""
+    for start in (_cwd(), os.environ.get("CLAUDE_PROJECT_DIR")):
+        root = _neoize_root(start)
+        if root is not None:
+            return root
     return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
 
 
@@ -42,8 +86,9 @@ def mode():
 
 
 def product():
-    """The product this project's nodes belong to, resolved in order: NEOIZE_PRODUCT, project.json,
-    the git repo name, the dir name. Bound as $product on every call."""
+    """The product this project's nodes belong to, resolved in order: NEOIZE_PRODUCT, the `product` in
+    the nearest ancestor `.neoize/project.json` (see project_dir), the git repo name, the dir name. Bound
+    as $product on every call."""
     env = os.environ.get("NEOIZE_PRODUCT")
     if env:
         return env

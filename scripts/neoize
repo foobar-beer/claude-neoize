@@ -72,7 +72,39 @@ _PLUGIN_ROOT = os.path.dirname(_HERE)          # scripts/ -> plugin root
 SHARED = "shared"
 
 
+def _cwd():
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
+def _neoize_root(start):
+    """The nearest directory at or above `start` whose `.neoize` holds a `project.json`, or None. Walking
+    up (not just checking `start`) lets a product resolve the same from a repo subdirectory, a linked git
+    worktree or a child repo of a multi-repo workspace whose `.neoize` sits at the workspace root. A
+    `.neoize` without a `project.json` (the global ~/.neoize server home) is not a project, so it is
+    skipped. Kept in step with neoizelib.project_dir so the CLI, the MCP server and wf resolve alike."""
+    if not start:
+        return None
+    try:
+        cur = os.path.abspath(start)
+    except OSError:
+        return None
+    while True:
+        if os.path.isfile(os.path.join(cur, ".neoize", "project.json")):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
 def _project_dir():
+    for start in (_cwd(), os.environ.get("CLAUDE_PROJECT_DIR")):
+        root = _neoize_root(start)
+        if root is not None:
+            return root
     return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
 
 

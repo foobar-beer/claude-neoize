@@ -40,6 +40,14 @@ That is what lets one Neo4j hold more than one product at once without their nod
 other. A product can span several repos: give each repo's `.neoize/project.json` the same product id and
 they feed one graph. The id defaults to the repo name; `neoize product --set` changes it.
 
+The product is resolved in order: `NEOIZE_PRODUCT` wins over everything; otherwise the tools walk UP from
+the current directory (then `CLAUDE_PROJECT_DIR`) to the nearest ancestor that holds a
+`.neoize/project.json` and use its `product`; failing that they fall back to the git repo name and then
+the directory name. The upward walk is why `wf` and `neoize` resolve the same product whether they run
+from the repo root, a subdirectory, a linked git worktree, or a child repo nested inside a multi-repo
+workspace whose single `.neoize` lives at the workspace root. A bare `.neoize` with no `project.json`
+(the global `~/.neoize` server home) is skipped, so the walk never mistakes it for a project.
+
 One product id is reserved: **`shared`**, the universal layer. It holds the knowledge that is true for all
 your work with Claude, independent of any one codebase: how you run git, how a PR is opened, verification
 discipline, the voice your writing uses. It lives in the global server, so in **global mode** a session
