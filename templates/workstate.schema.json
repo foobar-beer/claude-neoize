@@ -16,7 +16,7 @@
     "CANCELLED": []
   },
   "gated_transitions": {
-    "DONE": "every acceptance criterion has satisfying Evidence, the diff scan is clean, tests pass, and a current Review with verdict=pass by a Claude-family model different from the implementer exists; a bigger task (diff over the threshold or high-risk) also needs a current external review, whose dissent blocks until addressed or waived with wf done --allow-external-dissent --reason",
+    "DONE": "every acceptance criterion has satisfying Evidence, the diff scan is clean, tests pass, and a current Review with verdict=pass by a Claude-family model different from the implementer exists; a review-kind criterion is satisfied by such a passing cross-model review mapped to it (wf review --criterion, or automatically when the task has exactly one review-kind criterion), so it needs no separate manual Evidence; a bigger task (diff over the threshold or high-risk) also needs a current external review, whose dissent blocks until addressed or waived with wf done --allow-external-dissent --reason",
     "DEFERRED": "a resolved Escalation approved by the configured deferral approver exists for the task"
   },
   "deferral_approver": "owner",
@@ -86,6 +86,7 @@
         "taskId": { "type": "string" },
         "reviewer": { "type": "string", "description": "The reviewing model id, or 'grok' for the external reviewer." },
         "verdict": { "type": "string", "enum": ["pass", "fail", "needs-changes", "inconclusive"], "description": "inconclusive is for an external reviewer that refused or returned an unparseable reply: a recorded attempt, neither a pass nor a dissent." },
+        "criterionId": { "type": "string", "description": "The review-kind AcceptanceCriterion this review satisfies, if mapped (wf review --criterion). A passing cross-model review mapped here satisfies that criterion with no separate manual evidence; with a single review-kind criterion the mapping is automatic." },
         "findings": { "type": "string" },
         "implementerModel": { "type": "string", "description": "The model that produced the work, so the gate can require a different reviewer." },
         "at": { "type": "string" }

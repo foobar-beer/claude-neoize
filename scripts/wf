@@ -96,6 +96,16 @@ def _fetch_task(task_id):
     return rs[0] if rs else None
 
 
+def _fetch_criterion(crit_id):
+    ok, out = nl.cypher(
+        "MATCH (c:AcceptanceCriterion {product:$product, id:$id}) "
+        "RETURN c.id AS id, c.kind AS kind, c.taskId AS taskId", {"id": crit_id})
+    if not ok:
+        return None
+    rs = nl.rows(out)
+    return rs[0] if rs else None
+
+
 def _fetch_children(task_id, label, rel, extra_cols=""):
     cols = "c.id AS id" + (", " + extra_cols if extra_cols else "")
     ok, out = nl.cypher(
@@ -108,10 +118,15 @@ def _fetch_reviews(task_id):
     # by a later fail does not count. Drop r.at here and the gate cannot order verdicts and would guess
     # from row order. ORDER BY makes the rows deterministic; the gate also fails closed when a reviewer
     # has several verdicts that cannot be ordered.
+    # r.criterionId is required too: a review-kind criterion is satisfied by a passing cross-model review
+    # mapped to it (wf review --criterion), so the gate reads the mapping from here. Drop it and an
+    # explicitly mapped criterion would read as unmapped. (The wiring trap: a field the gate reads must be
+    # SELECTed by the query that feeds it.)
     ok, out = nl.cypher(
         "MATCH (r:Review)-[:OF]->(t:Task {product:$product, id:$id}) "
         "RETURN r.id AS id, r.verdict AS verdict, r.reviewer AS reviewer, "
-        "coalesce(r.implementerModel,'') AS implementerModel, coalesce(r.at,'') AS at "
+        "coalesce(r.implementerModel,'') AS implementerModel, coalesce(r.criterionId,'') AS criterionId, "
+        "coalesce(r.at,'') AS at "
         "ORDER BY r.at, r.id", {"id": task_id})
     return nl.rows(out) if ok else []
 
@@ -257,19 +272,36 @@ def cmd_review(args):
         return 1
     if not _node_exists("Task", args.task):
         return _die(f"no Task '{args.task}'")
+    # --criterion maps this review to a specific review-kind acceptance criterion, so a passing
+    # cross-model review satisfies it with no separate manual evidence. The criterion must exist and be
+    # review-kind: mapping to a test/artifact criterion would be a no-op the gate ignores, so refuse it
+    # loudly rather than record a mapping that quietly does nothing.
+    if args.criterion:
+        crit = _fetch_criterion(args.criterion)
+        if not crit:
+            return _die(f"no AcceptanceCriterion '{args.criterion}'")
+        if crit.get("kind") != "review":
+            return _die(f"criterion '{args.criterion}' is kind '{crit.get('kind')}', not 'review'; only a "
+                        f"review-kind criterion is satisfied by a mapped review. A {crit.get('kind')}-kind "
+                        f"criterion needs its own evidence (wf evidence --criterion {args.criterion})")
     rid = args.id or _uid("rev")
     props = {"taskId": args.task, "reviewer": args.reviewer, "verdict": args.verdict, "at": _now()}
     if args.implementer:
         props["implementerModel"] = args.implementer
+    if args.criterion:
+        props["criterionId"] = args.criterion
     if args.findings:
         props["findings"] = args.findings
     ok, out = _merge_node("Review", rid, props)
     if not _ok(ok, out):
         return 1
     _merge_rel("Review", rid, "OF", "Task", args.task)
+    if args.criterion:
+        _merge_rel("Review", rid, "SATISFIES", "AcceptanceCriterion", args.criterion)
     same = (args.implementer and args.reviewer == args.implementer)
     warn = "  (warning: reviewer is the same model as the implementer)" if same else ""
-    print(f"review '{rid}' {args.verdict} by {args.reviewer} on task '{args.task}'{warn}")
+    tgt = f" -> criterion '{args.criterion}'" if args.criterion else ""
+    print(f"review '{rid}' {args.verdict} by {args.reviewer} on task '{args.task}'{tgt}{warn}")
     return 0
 
 
@@ -576,6 +608,20 @@ def cmd_pack(args):
         cid = e.get("criterionId")
         (by_criterion.setdefault(cid, []) if cid else unattached).append(e)
 
+    # A review-kind criterion can be satisfied by a passing cross-model review mapped to it (explicitly
+    # with wf review --criterion, or automatically when the task has exactly one review-kind criterion),
+    # with no separate evidence node. Reflect that in the OK mark so the pack does not show a covered
+    # criterion as a gap. Same cross_model_passes definition the gate uses, so the two agree.
+    reviews = _fetch_reviews(args.task)
+    cross_pass = wfgate.cross_model_passes(task, wfgate._latest_by_reviewer(reviews))
+    review_ids = [c["id"] for c in criteria if c.get("kind") == "review"]
+    auto_target = review_ids[0] if len(review_ids) == 1 else None
+    mapped = {r.get("criterionId") for r in cross_pass if r.get("criterionId")}
+
+    def _review_satisfied(c):
+        cid = c["id"]
+        return cid in mapped or (auto_target == cid and bool(cross_pass))
+
     def _print_evidence(e, indent):
         by = f" by {e['producedBy']}" if e.get("producedBy") else ""
         print(f"{indent}evidence ({e.get('kind')}){by}: {e.get('ref')}")
@@ -583,10 +629,15 @@ def cmd_pack(args):
     print(f"\n  acceptance criteria ({len(criteria)}):")
     for c in criteria:
         evs = by_criterion.get(c["id"], [])
-        mark = "OK " if evs else "   "
+        by_review = c.get("kind") == "review" and not evs and _review_satisfied(c)
+        mark = "OK " if (evs or by_review) else "   "
         print(f"    [{mark}] {c['id']} ({c.get('kind')}): {c.get('text')}")
         for e in evs:
             _print_evidence(e, "        ")
+        if by_review:
+            who = ", ".join(sorted({r.get("reviewer") for r in cross_pass
+                                    if r.get("criterionId") == c["id"] or auto_target == c["id"]}))
+            print(f"        satisfied by cross-model review (pass by {who})")
 
     if unattached:
         # Evidence recorded on the task but not tied to any criterion must still surface, so nothing recorded
@@ -603,11 +654,11 @@ def cmd_pack(args):
         for d in deps:
             print(f"    {d['state']:<12} {d['id']}  {d['title']}")
 
-    reviews = _fetch_reviews(args.task)
     if reviews:
         print(f"\n  reviews ({len(reviews)}):")
         for r in reviews:
-            print(f"    {r['verdict']:<13} by {r['reviewer']}")
+            tgt = f" -> {r['criterionId']}" if r.get("criterionId") else ""
+            print(f"    {r['verdict']:<13} by {r['reviewer']}{tgt}")
     return 0
 
 
@@ -818,6 +869,7 @@ _REL_DERIVATIONS = [
     "MATCH (t:Task),(e:Evidence) WHERE t.product=$product AND e.product=$product AND e.taskId=t.id MERGE (t)-[:HAS_EVIDENCE]->(e)",
     "MATCH (e:Evidence),(c:AcceptanceCriterion) WHERE e.product=$product AND c.product=$product AND e.criterionId=c.id MERGE (e)-[:SATISFIES]->(c)",
     "MATCH (r:Review),(t:Task) WHERE r.product=$product AND t.product=$product AND r.taskId=t.id MERGE (r)-[:OF]->(t)",
+    "MATCH (r:Review),(c:AcceptanceCriterion) WHERE r.product=$product AND c.product=$product AND r.criterionId=c.id MERGE (r)-[:SATISFIES]->(c)",
     "MATCH (d:Deferral),(t:Task) WHERE d.product=$product AND t.product=$product AND d.taskId=t.id MERGE (d)-[:OF]->(t)",
     "MATCH (t:Task),(b:Blocker) WHERE t.product=$product AND b.product=$product AND b.taskId=t.id MERGE (t)-[:BLOCKED_BY]->(b)",
     "MATCH (e:Escalation),(t:Task) WHERE e.product=$product AND t.product=$product AND e.taskId=t.id MERGE (e)-[:OF_TASK]->(t)",
@@ -1062,6 +1114,11 @@ def build_parser():
                         "own implementerModel (set by the implementer at wf start --model); pass this only "
                         "for a task started before that was recorded. The gate still fails closed if "
                         "neither source records an implementer model.")
+    r.add_argument("--criterion",
+                   help="map this review to a specific review-kind acceptance criterion it satisfies. A "
+                        "passing cross-model review mapped here satisfies that criterion with no separate "
+                        "manual evidence. Needed only when the task has SEVERAL review-kind criteria; with "
+                        "exactly one, a passing cross-model review auto-maps to it.")
     r.add_argument("--findings")
     r.add_argument("--id")
     r.set_defaults(func=cmd_review)

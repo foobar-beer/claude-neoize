@@ -181,6 +181,133 @@ class TestDoneBlockers(unittest.TestCase):
         self.assertEqual(wfgate.done_blockers(self._task(), crit, ev, rev), [])
 
 
+class TestReviewKindCriterion(unittest.TestCase):
+    """A review-kind acceptance criterion is satisfied by a passing cross-model review mapped to it, with
+    NO separate hand-attached manual evidence. The cross-model guarantee is preserved exactly: only a
+    passing review from a Claude-family model different from the implementer satisfies it."""
+    def _task(self, implementerModel="opus"):
+        return {"id": "t1", "state": "IN_REVIEW", "implementerModel": implementerModel}
+
+    def test_auto_map_single_review_criterion_passes_on_review_alone(self):
+        # The common case: one review-kind criterion, a passing cross-model review, no evidence node.
+        crit = [{"id": "rc1", "kind": "review", "text": "a cross-model reviewer passes"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        self.assertEqual(wfgate.done_blockers(self._task(), crit, [], rev), [])
+
+    def test_same_model_review_does_not_satisfy_review_criterion(self):
+        # A same-family pass is not cross-model, so the review criterion stays unmet and names the fix.
+        crit = [{"id": "rc1", "kind": "review", "text": "reviewed"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "sonnet"}]
+        r = wfgate.done_blockers(self._task("sonnet"), crit, [], rev)
+        self.assertTrue(any("rc1" in x and "review-kind" in x and "wf review --criterion rc1" in x
+                            for x in r))
+
+    def test_failing_review_does_not_satisfy_review_criterion(self):
+        # A needs-changes / fail verdict is not a pass, so the review criterion stays unmet.
+        crit = [{"id": "rc1", "kind": "review", "text": "reviewed"}]
+        for verdict in ("needs-changes", "fail"):
+            rev = [{"verdict": verdict, "reviewer": "sonnet", "implementerModel": "opus"}]
+            r = wfgate.done_blockers(self._task(), crit, [], rev)
+            self.assertTrue(any("rc1" in x and "review-kind" in x for x in r), verdict)
+
+    def test_external_pass_does_not_satisfy_review_criterion(self):
+        # An external (non-Claude) pass never satisfies the cross-model requirement nor a review criterion.
+        crit = [{"id": "rc1", "kind": "review", "text": "reviewed"}]
+        rev = [{"verdict": "pass", "reviewer": "grok", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, [], rev)
+        self.assertTrue(any("rc1" in x and "review-kind" in x for x in r))
+
+    def test_refusal_message_names_the_fix(self):
+        # ac-3b68073a: the refusal for an unsatisfied review-kind criterion names the fix, not a bare
+        # 'no satisfying evidence'.
+        crit = [{"id": "rc1", "kind": "review", "text": "reviewed"}]
+        r = wfgate.done_blockers(self._task(), crit, [], [])
+        msg = next(x for x in r if "rc1" in x)
+        self.assertIn("record a passing cross-model review", msg)
+        self.assertIn("wf review --criterion rc1", msg)
+
+    def test_explicit_mapping_with_several_review_criteria(self):
+        # With more than one review-kind criterion auto-mapping does not apply; the mapped one is satisfied
+        # and the unmapped one blocks, naming the explicit-mapping fix.
+        crit = [{"id": "rc1", "kind": "review", "text": "one"},
+                {"id": "rc2", "kind": "review", "text": "two"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus", "criterionId": "rc1"}]
+        r = wfgate.done_blockers(self._task(), crit, [], rev)
+        self.assertFalse(any("rc1" in x and "review-kind" in x for x in r))  # rc1 is satisfied
+        rc2 = next(x for x in r if "rc2" in x)
+        self.assertIn("not mapped to it", rc2)
+        self.assertIn("wf review --criterion rc2", rc2)
+
+    def test_several_review_criteria_both_mapped_passes(self):
+        crit = [{"id": "rc1", "kind": "review", "text": "one"},
+                {"id": "rc2", "kind": "review", "text": "two"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus", "criterionId": "rc1",
+                "at": "2026-12-14T10:00:00"},
+               {"verdict": "pass", "reviewer": "haiku", "implementerModel": "opus", "criterionId": "rc2",
+                "at": "2026-12-14T10:01:00"}]
+        self.assertEqual(wfgate.done_blockers(self._task(), crit, [], rev), [])
+
+    def test_same_model_mapped_review_does_not_satisfy(self):
+        # Even with an explicit --criterion mapping, a same-model pass is not cross-model and must not count.
+        crit = [{"id": "rc1", "kind": "review", "text": "one"},
+                {"id": "rc2", "kind": "review", "text": "two"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "sonnet", "criterionId": "rc1"}]
+        r = wfgate.done_blockers(self._task("sonnet"), crit, [], rev)
+        self.assertTrue(any("rc1" in x and "review-kind" in x for x in r))
+
+    def test_manual_evidence_still_satisfies_review_criterion(self):
+        # Backward compatible: a manual evidence node attached to the review criterion still satisfies it.
+        crit = [{"id": "rc1", "kind": "review", "text": "reviewed"}]
+        ev = [{"criterionId": "rc1"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        self.assertEqual(wfgate.done_blockers(self._task(), crit, ev, rev), [])
+
+    def test_non_review_criterion_is_not_auto_satisfied_by_a_review(self):
+        # A test/artifact criterion still needs its own evidence; a passing cross-model review does not
+        # stand in for it.
+        crit = [{"id": "c1", "kind": "test", "text": "tests pass"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        r = wfgate.done_blockers(self._task(), crit, [], rev)
+        self.assertTrue(any("c1" in x and "has no satisfying evidence" in x for x in r))
+
+    def test_mixed_criteria_review_auto_mapped_others_by_evidence(self):
+        crit = [{"id": "c1", "kind": "test", "text": "tests"},
+                {"id": "c2", "kind": "artifact", "text": "artifact"},
+                {"id": "rc1", "kind": "review", "text": "reviewed"}]
+        ev = [{"criterionId": "c1"}, {"criterionId": "c2"}]
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        self.assertEqual(wfgate.done_blockers(self._task(), crit, ev, rev), [])
+
+
+class TestCrossModelPasses(unittest.TestCase):
+    def _latest(self, reviews):
+        return wfgate._latest_by_reviewer(reviews)
+
+    def test_passing_cross_model_review_is_returned(self):
+        task = {"implementerModel": "opus"}
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "opus"}]
+        self.assertEqual(len(wfgate.cross_model_passes(task, self._latest(rev))), 1)
+
+    def test_same_model_pass_is_not_returned(self):
+        task = {"implementerModel": "sonnet"}
+        rev = [{"verdict": "pass", "reviewer": "sonnet", "implementerModel": "sonnet"}]
+        self.assertEqual(wfgate.cross_model_passes(task, self._latest(rev)), [])
+
+    def test_external_pass_is_not_returned(self):
+        task = {"implementerModel": "opus"}
+        rev = [{"verdict": "pass", "reviewer": "grok", "implementerModel": "opus"}]
+        self.assertEqual(wfgate.cross_model_passes(task, self._latest(rev)), [])
+
+    def test_failing_review_is_not_returned(self):
+        task = {"implementerModel": "opus"}
+        rev = [{"verdict": "fail", "reviewer": "sonnet", "implementerModel": "opus"}]
+        self.assertEqual(wfgate.cross_model_passes(task, self._latest(rev)), [])
+
+    def test_no_implementer_model_is_not_returned(self):
+        rev = [{"verdict": "pass", "reviewer": "sonnet"}]
+        self.assertEqual(wfgate.cross_model_passes({}, self._latest(rev)), [])
+
+
 class TestDeferBlockers(unittest.TestCase):
     def test_wrong_approver_blocks(self):
         r = wfgate.defer_blockers("t1", [], approved_by="agent", approver="owner")

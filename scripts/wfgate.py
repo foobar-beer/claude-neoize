@@ -126,6 +126,27 @@ def _latest_by_reviewer(reviews):
     return latest
 
 
+def cross_model_passes(task, latest):
+    """The passing reviews that satisfy the cross-model guarantee, taken from each reviewer's LATEST
+    verdict (the `latest` map from _latest_by_reviewer). A review counts only when it is verdict=pass,
+    from a Claude-family reviewer, and the reviewer model differs from the implementer. The task's own
+    implementerModel is authoritative (the implementer records it about itself at wf start); a review's
+    implementerModel is only a fallback for a task started before that was recorded. Pure.
+
+    This is the one definition of a cross-model pass, used both for the DONE cross-model requirement and
+    for satisfying a review-kind acceptance criterion, so the two can never diverge. A same-family pass or
+    a failing / needs-changes review is never here, which is what keeps the guarantee from being weakened."""
+    task_impl = task.get("implementerModel")
+    out = []
+    for r in latest.values():
+        if r.get("verdict") != "pass" or not is_claude_family(r.get("reviewer")):
+            continue
+        impl = task_impl or r.get("implementerModel")
+        if r.get("reviewer") and impl and r.get("reviewer") != impl:
+            out.append(r)
+    return out
+
+
 def drift_exit_code(findings):
     """Process exit code for a drift run: 2 when any finding is high severity, else 0. Pure."""
     return 2 if any(f.get("severity") == "high" for f in findings) else 0
@@ -159,11 +180,41 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
     if not criteria:
         reasons.append("task has no acceptance criteria, so DONE cannot be meaningfully checked; "
                        "add at least one with wf criterion (an empty criteria list must never pass the gate)")
+    # Reduce reviews to each reviewer's latest verdict first: both the review-kind criterion check below
+    # and the cross-model pass requirement further down read from the same set, so they cannot diverge.
+    latest = _latest_by_reviewer(reviews)
+    cross_pass = cross_model_passes(task, latest)
+
+    # A review-kind criterion is satisfied by a passing cross-model review mapped to it, with no
+    # hand-attached manual evidence: either a review explicitly carries this criterion's id (wf review
+    # --criterion), or, when the task has exactly ONE review-kind criterion, any cross-model pass
+    # auto-maps to it. With several review-kind criteria the mapping must be explicit, so a single pass is
+    # never silently credited to the wrong one. A manual evidence node still satisfies it too, so the old
+    # path keeps working.
     satisfied = {e.get("criterionId") for e in evidences if e.get("criterionId")}
+    review_criteria_ids = [c.get("id") for c in criteria if c.get("kind") == "review"]
+    auto_target = review_criteria_ids[0] if len(review_criteria_ids) == 1 else None
+    mapped = {r.get("criterionId") for r in cross_pass if r.get("criterionId")}
     for c in criteria:
-        if c.get("id") not in satisfied:
-            reasons.append(f"acceptance criterion '{c.get('id')}' ({(c.get('text') or '')[:60]}) "
-                           f"has no satisfying evidence")
+        cid = c.get("id")
+        if cid in satisfied:
+            continue
+        if c.get("kind") == "review":
+            if cid in mapped or (auto_target == cid and cross_pass):
+                continue
+            head = (f"acceptance criterion '{cid}' ({(c.get('text') or '')[:60]}) is a review-kind "
+                    f"criterion with no satisfying evidence")
+            if not cross_pass:
+                reasons.append(head + "; record a passing cross-model review (a Claude-family reviewer "
+                               f"on a model different from the implementer), or map one to it with "
+                               f"wf review --criterion {cid}")
+            else:
+                reasons.append(head + "; a passing cross-model review exists but is not mapped to it, "
+                               f"so map it with wf review --criterion {cid} (a review auto-maps only when "
+                               f"the task has exactly one review-kind criterion)")
+            continue
+        reasons.append(f"acceptance criterion '{cid}' ({(c.get('text') or '')[:60]}) "
+                       f"has no satisfying evidence")
     # Fail closed and loud when the reviews cannot be ordered: if a reviewer has more than one verdict
     # and any of them lacks a parsable timestamp, the latest cannot be determined, so the gate refuses
     # to guess. This is the durable guard for the wiring (the gate query must supply each review's 'at').
@@ -178,8 +229,7 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
 
     # Judge each reviewer by their LATEST verdict, not by any pass ever recorded: a pass that a later
     # fail from the same reviewer supersedes must not satisfy the gate, and an outstanding objection
-    # blocks DONE until a later pass resolves it.
-    latest = _latest_by_reviewer(reviews)
+    # blocks DONE until a later pass resolves it. `latest` was computed at the top of the function.
 
     # A Claude-family reviewer's dissent is a hard block, resolved only by a later pass from that same
     # reviewer and never waived. An external reviewer's dissent is a second opinion and routes to the
@@ -219,15 +269,13 @@ def done_blockers(task, criteria, evidences, reviews, bigger_task=False, allow_e
         # because the implementer records it about itself at wf start; no agent reports another agent's
         # model, so a reviewer cannot fabricate a false difference. A review's implementerModel is only a
         # fallback for a task started before that model was recorded. A pass that cannot prove a
-        # different-model review does not satisfy the gate.
+        # different-model review does not satisfy the gate. cross_pass (computed at the top) is that set.
         task_impl = task.get("implementerModel")
 
         def _impl_of(review):
             return task_impl or review.get("implementerModel")
 
-        cross = [r for r in claude_pass
-                 if r.get("reviewer") and _impl_of(r) and r.get("reviewer") != _impl_of(r)]
-        if not cross:
+        if not cross_pass:
             if all(not _impl_of(r) for r in claude_pass):
                 reasons.append("no implementer model is recorded, so a different-model review cannot be "
                                "proven; record it on the task with wf start --model <model> (preferred) "
