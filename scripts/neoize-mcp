@@ -47,7 +47,8 @@ Connection from the environment. Under the plugin these variables are injected b
 user's configured options (userConfig), so nothing ambient is read; for a direct run they can be set by
 hand, and either way they fall back to the local docker-compose defaults:
   NEOIZE_NEO4J_CONTAINER (neoize-neo4j), NEOIZE_NEO4J_USER (neo4j), NEOIZE_NEO4J_PASSWORD (neoize-local)
-The project is located from CLAUDE_PROJECT_DIR (or the current directory), the same way the CLI does.
+The project is located by walking up from the current directory (then CLAUDE_PROJECT_DIR) to the nearest
+ancestor `.neoize/project.json`, the same way the CLI does.
 """
 import json
 import os
@@ -70,13 +71,19 @@ _HERE = os.path.dirname(os.path.abspath(__file__))     # the plugin's scripts/ d
 _CLI = os.path.join(_HERE, "neoize")                   # the bundled CLI the control tools reuse
 _WF = os.path.join(_HERE, "wf")                        # the work-state CLI the wf_* tools reuse
 
+sys.path.insert(0, _HERE)
+import neoizelib  # noqa: E402  the ONE product resolver, shared with the CLI, wf and the hook
+
 # A read query must not carry any of these write clauses. Word-boundary matched, case-insensitive.
 WRITE_CLAUSE = re.compile(
     r"\b(CREATE|MERGE|DELETE|DETACH|SET|REMOVE|DROP|FOREACH|LOAD\s+CSV)\b", re.IGNORECASE)
 
 
 def _project_dir():
-    return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    # ONE resolver, neoizelib.project_dir: walks up from the cwd (then CLAUDE_PROJECT_DIR) to the nearest
+    # ancestor .neoize/project.json and skips the server home. The MCP server calls it rather than keeping
+    # its own copy, so the read-scope product it binds matches what the CLI, wf and the hook resolve.
+    return neoizelib.project_dir()
 
 
 def _neoize_dir():
@@ -84,10 +91,9 @@ def _neoize_dir():
 
 
 def _project_json():
-    try:
-        return json.load(open(os.path.join(_neoize_dir(), "project.json"), encoding="utf-8"))
-    except Exception:
-        return {}
+    # Through neoizelib, the ONE reader of project.json, so the server-home exclusion applies to the
+    # read-scope product the MCP binds and it never adopts a stray ~/.neoize/project.json.
+    return neoizelib.project_json()
 
 
 def _product():

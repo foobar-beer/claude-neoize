@@ -14,8 +14,9 @@ interrupts the session. Reads the PreToolUse payload on stdin. A stderr note on 
 invisible to Claude, so the reminder goes in the JSON additionalContext field instead.
 
 The triggers are DATA, not code: this script is project-agnostic. It reads the trigger table from
-`.neoize/triggers.json` in the project (searched from $CLAUDE_PROJECT_DIR and the current directory),
-so a project maps its own tool calls to its own Operation ids without editing this file. Each trigger
+`.neoize/triggers.json` in the project, found by the shared resolver that walks up from the cwd (then
+$CLAUDE_PROJECT_DIR) to the nearest ancestor project, so a project maps its own tool calls to its own
+Operation ids without editing this file. Each trigger
 is {"tool": "<ToolName>", "contains": "<substring or null>", "operation": "<operation-id>"}. The
 `contains` substring is matched case-insensitively against the JSON-serialised tool_input; null means
 "any call to this tool".
@@ -29,6 +30,17 @@ import json
 import os
 import subprocess
 import sys
+
+# Resolve the product through the ONE shared resolver (neoizelib), so the hook, wf, the CLI and the MCP
+# server never disagree about which product a session is in. A disagreement would make this reminder pull
+# lessons from a different product than the work-state the rest of neoize sees. The hook must fail OPEN,
+# so the import is guarded: if the shared lib cannot load (a broken install), the resolvers below fall
+# back to the same upward walk inline rather than crash the session or revert to the old cwd-only miss.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
+try:
+    import neoizelib  # noqa: E402
+except Exception:
+    neoizelib = None
 
 
 def _conf(key, legacy_env, default):
@@ -44,38 +56,62 @@ USER = _conf("NEO4J_USER", "NEOIZE_NEO4J_USER", "neo4j")
 PASSWORD = _conf("NEO4J_PASSWORD", "NEOIZE_NEO4J_PASSWORD", "neoize-local")
 
 
-def _triggers_path():
-    """Find .neoize/triggers.json, preferring the project dir the harness names, then the cwd."""
-    candidates = []
-    proj = os.environ.get("CLAUDE_PROJECT_DIR")
-    if proj:
-        candidates.append(os.path.join(proj, ".neoize", "triggers.json"))
-    candidates.append(os.path.join(os.getcwd(), ".neoize", "triggers.json"))
-    for c in candidates:
-        if os.path.isfile(c):
-            return c
-    return None
-
-
 SHARED = "shared"
 
 
+def _project_dir():
+    """The project root whose .neoize scopes this session, through the ONE shared resolver so the hook
+    agrees with wf, the CLI and the MCP server. The inline fallback is used only if the shared lib could
+    not be imported: it is the same upward walk to the nearest ancestor .neoize/project.json, skipping the
+    server home, so even then the hook resolves the ancestor rather than the old cwd-only miss."""
+    if neoizelib is not None:
+        return neoizelib.project_dir()
+    for start in (os.getcwd(), os.environ.get("CLAUDE_PROJECT_DIR")):
+        if not start:
+            continue
+        cur = os.path.abspath(start)
+        while True:
+            cand = os.path.join(cur, ".neoize")
+            if os.path.isfile(os.path.join(cand, "project.json")) and not _fallback_is_server_home(cand):
+                return cur
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+    return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+
+
+def _fallback_is_server_home(neoize_path):
+    """Fallback-only: True if a candidate .neoize is the server home or inside it, so the inline walk and
+    the inline project.json read skip it exactly as neoizelib does when the shared lib is available."""
+    try:
+        home = os.path.realpath(os.environ.get("NEOIZE_HOME")
+                                or os.path.join(os.path.expanduser("~"), ".neoize"))
+        rp = os.path.realpath(neoize_path)
+    except OSError:
+        return False
+    return rp == home or rp.startswith(home + os.sep)
+
+
+def _triggers_path():
+    """Find .neoize/triggers.json in the resolved project root (the walk reaches it from a subdirectory,
+    a worktree or a child repo of a multi-repo workspace, not only the directory the harness names)."""
+    path = os.path.join(_project_dir(), ".neoize", "triggers.json")
+    return path if os.path.isfile(path) else None
+
+
 def _product():
-    """The project's own product. NEOIZE_PRODUCT, then .neoize/project.json (project dir then cwd), then
-    the repo name. The reminder pulls lessons from this product AND the shared layer together."""
+    """The project's own product, from the shared resolver. The reminder pulls lessons from this product
+    AND the shared layer together, so it must match the product the rest of neoize resolves."""
+    if neoizelib is not None:
+        return neoizelib.product()
     env = os.environ.get("NEOIZE_PRODUCT")
     if env:
         return env
-    for base in (os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd()):
-        if not base:
-            continue
-        try:
-            p = json.load(open(os.path.join(base, ".neoize", "project.json"), encoding="utf-8")).get("product")
-            if p:
-                return p
-        except Exception:
-            pass
-    proj = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    p = _project_json().get("product")
+    if p:
+        return p
+    proj = _project_dir()
     try:
         top = subprocess.run(["git", "-C", proj, "rev-parse", "--show-toplevel"],
                              capture_output=True, text=True, check=False).stdout.strip()
@@ -89,19 +125,22 @@ def _product():
 def _read_products():
     """The products the reminder spans: the shared baseline plus this project's own, so an operation pulls
     both its universal lessons (git-push discipline) and this project's own."""
+    if neoizelib is not None:
+        return neoizelib.read_products()
     cur = _product()
     return [SHARED] if cur == SHARED else [SHARED, cur]
 
 
 def _project_json():
-    for base in (os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd()):
-        if not base:
-            continue
-        try:
-            return json.load(open(os.path.join(base, ".neoize", "project.json"), encoding="utf-8"))
-        except Exception:
-            pass
-    return {}
+    if neoizelib is not None:
+        return neoizelib.project_json()
+    nd = os.path.join(_project_dir(), ".neoize")
+    if _fallback_is_server_home(nd):
+        return {}
+    try:
+        return json.load(open(os.path.join(nd, "project.json"), encoding="utf-8"))
+    except Exception:
+        return {}
 
 
 def _container():

@@ -47,34 +47,21 @@ import subprocess
 import sys
 
 import lessonschema
+import neoizelib
+
 
 def _project_json():
-    proj = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    try:
-        return json.load(open(os.path.join(proj, ".neoize", "project.json"), encoding="utf-8"))
-    except Exception:
-        return {}
+    # ONE resolver, shared with wf, the CLI, the MCP server and the hook, so a direct run of this loader
+    # resolves the same product they do from a subdirectory, a worktree or a multi-repo child repo.
+    return neoizelib.project_json()
 
 
 def _product():
     """The product these lessons belong to: the discriminant stamped on every node so one server holds
-    many products without colliding. NEOIZE_PRODUCT, then .neoize/project.json, then the repo name, then
-    the dir name. The CLI pins NEOIZE_PRODUCT when it invokes this loader."""
-    env = os.environ.get("NEOIZE_PRODUCT")
-    if env:
-        return env
-    p = _project_json().get("product")
-    if p:
-        return p
-    proj = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
-    try:
-        top = subprocess.run(["git", "-C", proj, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, check=False).stdout.strip()
-        if top:
-            return os.path.basename(top)
-    except Exception:
-        pass
-    return os.path.basename(os.path.abspath(proj))
+    many products without colliding. Resolved by neoizelib (NEOIZE_PRODUCT, then the nearest ancestor
+    .neoize/project.json, then the repo name, then the dir name). The CLI pins NEOIZE_PRODUCT when it
+    invokes this loader; the shared resolver matters for a direct run with no env set."""
+    return neoizelib.product()
 
 
 PRODUCT = _product()

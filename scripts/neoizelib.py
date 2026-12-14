@@ -22,7 +22,75 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN_ROOT = os.path.dirname(_HERE)  # scripts/ -> plugin root
 
 
+def _cwd():
+    try:
+        return os.getcwd()
+    except OSError:
+        return None
+
+
+def _within(path, root):
+    """True if `path` is `root` or sits inside it, comparing real (symlink-resolved) paths. Used to keep
+    the neoize server home out of product resolution on every path, not only on an exact match."""
+    if not path or not root:
+        return False
+    try:
+        rp, rr = os.path.realpath(path), os.path.realpath(root)
+    except OSError:
+        return False
+    return rp == rr or rp.startswith(rr + os.sep)
+
+
+def _is_server_home(neoize_path):
+    """True if a candidate `.neoize` directory is the global server home (~/.neoize or NEOIZE_HOME) or
+    lives inside it. The server home is never a project, even if a project.json was written there or into
+    a nested dir beneath it, so it is never adopted and never captured by the walk."""
+    return _within(neoize_path, shared_dir())
+
+
+def _neoize_root(start):
+    """The nearest directory at or above `start` whose `.neoize` holds a `project.json`, or None.
+
+    Walking up (not just checking `start` itself) is what lets a product resolve the same from the repo
+    root, a repo subdirectory, a linked git worktree, or a child repo nested inside a multi-repo workspace
+    whose `.neoize` sits at the workspace root. A `.neoize` without a `project.json` is not a project, so
+    it is skipped and the walk keeps climbing. The global neoize server home (`~/.neoize`, or NEOIZE_HOME)
+    is never a project either, even if a `project.json` was written into it by mistake: capturing it would
+    make every repo under $HOME with no nearer project read and write that stray product, so it is skipped
+    explicitly rather than by the absence of a `project.json`."""
+    if not start:
+        return None
+    try:
+        cur = os.path.abspath(start)
+    except OSError:
+        return None
+    while True:
+        cand = os.path.join(cur, ".neoize")
+        if os.path.isfile(os.path.join(cand, "project.json")) and not _is_server_home(cand):
+            return cur
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return None
+        cur = parent
+
+
 def project_dir():
+    """The project root whose `.neoize/project.json` scopes this run.
+
+    Resolved by walking UP to the nearest ancestor that holds one, first from the current directory and
+    then from CLAUDE_PROJECT_DIR. That upward walk is the whole point: a product resolves the same from
+    the repo root, a subdirectory, a linked git worktree, or a child repo of a multi-repo workspace whose
+    `.neoize` lives at the workspace root, not only from the directory that directly contains `.neoize`.
+    The cwd is tried first so a tool that sets its subprocess cwd to the repo under review (grok-review)
+    resolves that repo's product even when CLAUDE_PROJECT_DIR still points at the launching session.
+    NEOIZE_PRODUCT overrides the product outright in product(). When no ancestor is a neoize project the
+    starting directory is returned unchanged, which keeps the old fallback to the git repo name or the
+    directory name; if that directory is the server home, project_json refuses to adopt its project.json,
+    so the fallback can never capture a stray ~/.neoize/project.json."""
+    for start in (_cwd(), os.environ.get("CLAUDE_PROJECT_DIR")):
+        root = _neoize_root(start)
+        if root is not None:
+            return root
     return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
 
 
@@ -31,8 +99,17 @@ def neoize_dir():
 
 
 def project_json():
+    # The one reader of project.json, so the server-home exclusion lives here and cannot be bypassed by
+    # the walk's fallback. When no ancestor is a neoize project, project_dir falls back to the starting
+    # directory, which may itself be the server home (running from $HOME, or CLAUDE_PROJECT_DIR=$HOME): a
+    # stray ~/.neoize/project.json must NOT become the session product, so a neoize_dir at or inside the
+    # server home reads as "not a project". The CLI, the MCP server, the loader and the hook all resolve
+    # the product through this function, so the guard covers every reader.
+    nd = neoize_dir()
+    if _is_server_home(nd):
+        return {}
     try:
-        return json.load(open(os.path.join(neoize_dir(), "project.json"), encoding="utf-8"))
+        return json.load(open(os.path.join(nd, "project.json"), encoding="utf-8"))
     except Exception:
         return {}
 
@@ -42,8 +119,9 @@ def mode():
 
 
 def product():
-    """The product this project's nodes belong to, resolved in order: NEOIZE_PRODUCT, project.json,
-    the git repo name, the dir name. Bound as $product on every call."""
+    """The product this project's nodes belong to, resolved in order: NEOIZE_PRODUCT, the `product` in
+    the nearest ancestor `.neoize/project.json` (see project_dir), the git repo name, the dir name. Bound
+    as $product on every call."""
     env = os.environ.get("NEOIZE_PRODUCT")
     if env:
         return env
