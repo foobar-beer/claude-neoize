@@ -74,6 +74,107 @@ def is_bigger_task(diff_text, high_risk=False, threshold=DEFAULT_BIGGER_TASK_LIN
     return bool(high_risk) or added_line_count(diff_text) > threshold
 
 
+# --------------------------------------------------------------------------- integration gate (merge-check)
+# A branch can be green on its own and still turn main RED once merged, because the DONE gate only ever sees
+# the branch in isolation. Two branches that each pass alone can leave main broken when both land. neoize #33
+# was cut from main before #32 merged. A test helper never got an argument #33's code had begun reading, so
+# merged main errored on three tests while each branch was green. The durable fix is to judge the MERGE
+# RESULT rather than the branch. Trial-merge the branch into current origin/main in a throwaway worktree and
+# run the suite there. These helpers are the pure decision half; the CLI does the git work and the run, then
+# hands the outcomes here so the verdict stays testable without a repo.
+
+def stale_base_note(base_is_ancestor):
+    """A warning when the branch does not already contain current origin/main (its base is behind), or None.
+
+    base_is_ancestor is the result of `git merge-base --is-ancestor <base> <branch>`, which is True when the
+    branch holds every commit on the base. A stale base is not a hard block on its own here, since the merge-result
+    run below is the real catch, but it is exactly the shape that produced the #32 + #33 break, so it is
+    surfaced loudly with the fix. Pure."""
+    if base_is_ancestor:
+        return None
+    return ("the branch base is behind current origin/main (the branch does not contain every commit on "
+            "origin/main), the shape that lets two green branches leave main RED; rebase onto current "
+            "origin/main and re-run the suite, or rely on the merge-result run below")
+
+
+def merge_check_blockers(merge_conflict, merged_test_rc, merge_error=None):
+    """Why a trial merge of the branch into current origin/main is NOT safe to land, as a list of
+    human-readable reasons (empty = the merge result is clean and green). Pure.
+
+    merge_conflict: the branch does not merge cleanly into current origin/main.
+    merged_test_rc: the suite's exit code run ON THE MERGE RESULT. 0 is green; None means it was not run,
+    which happens only when the merge itself failed. A non-zero, non-None code is a RED merged tree even
+    when the branch was green alone, the case this gate exists to catch before a merge.
+    merge_error: a non-conflict reason the trial merge could not complete (a missing git identity, say). It
+    is reported as itself, never relabelled as a conflict, so the failure is not misdiagnosed."""
+    reasons = []
+    if merge_error:
+        reasons.append(f"the trial merge could not be completed and this is NOT a merge conflict: "
+                       f"{merge_error}. Fix the cause in the checkout running the check, then re-run")
+        return reasons
+    if merge_conflict:
+        reasons.append("the branch does not merge cleanly into current origin/main (merge conflict); merge "
+                       "origin/main into the branch or rebase onto it, resolve, then re-run")
+        return reasons
+    if merged_test_rc not in (0, None):
+        reasons.append(f"the test suite is RED on the branch merged into current origin/main "
+                       f"(exit {merged_test_rc}) though the branch may be green alone; a change on "
+                       f"origin/main and one on this branch conflict in substance, not in text, so rebase "
+                       f"onto current origin/main, fix the break, then re-run before merging")
+    return reasons
+
+
+def merge_check_done_blocker(diff_is_empty, current_base_sha, current_branch_sha, latest_merge_check,
+                             allow_stale_merge=False):
+    """Why the fresh-merge-check requirement blocks DONE, as one human-readable reason or None (satisfied).
+    Pure. This is what couples the DONE gate to merge-check so the integration proof is enforced, not an
+    opt-in a lead has to remember. The CLI resolves the inputs (cheap git reads for the two current shas, the
+    latest recorded row for latest_merge_check) and records any waiver; this only decides.
+
+    A pass is bound to BOTH commits it was taken at, the origin/main HEAD it merged against (baseSha) and the
+    branch HEAD it tested (branchSha). Either one moving makes the pass stale, so the gate cannot be fooled by
+    merge-checking a clean branch then pushing a breaking commit while origin/main stands still.
+
+    diff_is_empty: the task's supplied diff is empty, so there is nothing to merge (an ops or no-branch task)
+      and the requirement does not apply. This is the exemption that keeps those tasks working.
+    current_base_sha: current origin/main HEAD as the CLI resolved it, or None when it could not be read.
+    current_branch_sha: the current HEAD of the branch the recorded check tested, or None when unresolvable.
+    latest_merge_check: the most recent recorded merge-check as {verdict, baseSha, branchSha}, or None.
+    allow_stale_merge: the lead waived the requirement with a reason (the CLI records the waiver as Evidence)."""
+    if diff_is_empty:
+        return None
+    if allow_stale_merge:
+        return None
+    if not current_base_sha:
+        return ("the fresh-merge-check requirement cannot be verified because current origin/main HEAD "
+                "could not be resolved here; run wf done where origin/main is readable, or waive with "
+                "--allow-stale-merge --reason")
+    if not latest_merge_check:
+        return ("no merge-check has been recorded for this task, so its merge into current origin/main is "
+                "unproven; run `wf merge-check --task <id> --test-cmd <suite>` against current origin/main, "
+                "then re-run (or waive with --allow-stale-merge --reason)")
+    verdict = latest_merge_check.get("verdict")
+    if verdict != "pass":
+        return (f"the latest merge-check for this task is '{verdict}', not a pass; fix the merge into "
+                f"current origin/main and re-run `wf merge-check --task <id>` before DONE")
+    recorded_base = latest_merge_check.get("baseSha")
+    if recorded_base != current_base_sha:
+        return (f"the recorded merge-check passed against origin/main {str(recorded_base)[:12]} but "
+                f"origin/main is now {str(current_base_sha)[:12]}; main moved since the check, so the pass "
+                f"is stale - re-run `wf merge-check --task <id>` against current origin/main before DONE")
+    recorded_branch = latest_merge_check.get("branchSha")
+    if recorded_branch:
+        if not current_branch_sha:
+            return ("the branch the merge-check tested cannot be resolved here, so the gate cannot confirm "
+                    "the branch has not moved since the check; run wf done from the branch's checkout (or "
+                    "pass --repo), or waive with --allow-stale-merge --reason")
+        if recorded_branch != current_branch_sha:
+            return (f"the branch moved since the merge-check passed (it tested {str(recorded_branch)[:12]} "
+                    f"but the branch is now {str(current_branch_sha)[:12]}); a commit was added after the "
+                    f"check, so re-run `wf merge-check --task <id>` before DONE")
+    return None
+
+
 def parse_iso(s):
     """An ISO-8601 timestamp as an aware datetime (UTC assumed when naive), or None when it will not
     parse. Pure. A None return is a parse FAILURE the caller must surface, never silently treat as clean."""
