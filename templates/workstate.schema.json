@@ -178,7 +178,7 @@
     },
     "MergeCheck": {
       "type": "object",
-      "required": ["id", "product", "taskId", "baseSha", "verdict"],
+      "required": ["id", "product", "taskId", "baseSha", "branchSha", "verdict"],
       "properties": {
         "id": { "type": "string" },
         "product": { "type": "string" },
@@ -187,7 +187,14 @@
           "type": "string",
           "description": "The current origin/main HEAD that the branch was trial-merged against. The DONE gate accepts a pass only while this still equals current origin/main; once main moves the pass is stale."
         },
-        "branch": { "type": "string" },
+        "branchSha": {
+          "type": "string",
+          "description": "The branch HEAD commit that was actually tested. The DONE gate accepts a pass only while the branch still points here; a commit added after the check moves the branch off it and makes the pass stale."
+        },
+        "branch": {
+          "type": "string",
+          "description": "The branch ref name, resolved from HEAD when possible, so the DONE gate can re-read the branch's current HEAD to compare against branchSha."
+        },
         "verdict": {
           "type": "string",
           "enum": ["pass", "fail"],

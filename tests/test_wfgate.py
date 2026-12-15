@@ -523,46 +523,76 @@ class TestMergeCheckGate(unittest.TestCase):
         # rc None with no conflict means nothing to judge; the gate does not invent a failure.
         self.assertEqual(wfgate.merge_check_blockers(merge_conflict=False, merged_test_rc=None), [])
 
+    def test_non_conflict_merge_failure_is_not_called_a_conflict(self):
+        # A missing git identity fails the merge without a conflict; the reason must say so, not mislabel it.
+        reasons = wfgate.merge_check_blockers(merge_conflict=False, merged_test_rc=None,
+                                              merge_error="Committer identity unknown")
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("NOT a merge conflict", reasons[0])
+        self.assertIn("Committer identity unknown", reasons[0])
+
 
 class TestMergeCheckDoneBlocker(unittest.TestCase):
-    SHA = "f1be6d357d093e71bac0cb244b9a9e4d5c48046c"
-    OLD = "0000000000000000000000000000000000000000"
+    BASE = "f1be6d357d093e71bac0cb244b9a9e4d5c48046c"
+    OLDBASE = "0000000000000000000000000000000000000000"
+    BR = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    BR2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+    def _fresh(self):
+        return {"verdict": "pass", "baseSha": self.BASE, "branchSha": self.BR}
 
     def test_empty_diff_is_exempt(self):
         # An ops or no-branch task has nothing to merge, so the requirement does not apply even with no row.
-        self.assertIsNone(wfgate.merge_check_done_blocker(True, None, None))
+        self.assertIsNone(wfgate.merge_check_done_blocker(True, None, None, None))
 
     def test_no_recorded_merge_check_blocks(self):
-        r = wfgate.merge_check_done_blocker(False, self.SHA, None)
+        r = wfgate.merge_check_done_blocker(False, self.BASE, self.BR, None)
         self.assertIsNotNone(r)
         self.assertIn("no merge-check", r)
 
     def test_failed_merge_check_blocks(self):
-        r = wfgate.merge_check_done_blocker(False, self.SHA, {"verdict": "fail", "baseSha": self.SHA})
+        r = wfgate.merge_check_done_blocker(False, self.BASE, self.BR,
+                                            {"verdict": "fail", "baseSha": self.BASE, "branchSha": self.BR})
         self.assertIsNotNone(r)
         self.assertIn("not a pass", r)
 
     def test_stale_pass_blocks_when_main_moved(self):
-        r = wfgate.merge_check_done_blocker(False, self.SHA, {"verdict": "pass", "baseSha": self.OLD})
+        r = wfgate.merge_check_done_blocker(False, self.BASE, self.BR,
+                                            {"verdict": "pass", "baseSha": self.OLDBASE, "branchSha": self.BR})
         self.assertIsNotNone(r)
         self.assertIn("stale", r)
 
     def test_fresh_pass_satisfies(self):
-        self.assertIsNone(
-            wfgate.merge_check_done_blocker(False, self.SHA, {"verdict": "pass", "baseSha": self.SHA}))
+        self.assertIsNone(wfgate.merge_check_done_blocker(False, self.BASE, self.BR, self._fresh()))
+
+    def test_branch_moved_after_pass_blocks(self):
+        # Base unchanged but the branch gained a commit since the check: the pass no longer covers HEAD.
+        r = wfgate.merge_check_done_blocker(False, self.BASE, self.BR2, self._fresh())
+        self.assertIsNotNone(r)
+        self.assertIn("branch moved", r)
+
+    def test_unresolvable_branch_blocks(self):
+        r = wfgate.merge_check_done_blocker(False, self.BASE, None, self._fresh())
+        self.assertIsNotNone(r)
+        self.assertIn("cannot be resolved", r)
+
+    def test_row_without_branch_sha_skips_the_branch_check(self):
+        # A legacy row with no branchSha still passes on a base match, so the new field is backward safe.
+        self.assertIsNone(wfgate.merge_check_done_blocker(
+            False, self.BASE, None, {"verdict": "pass", "baseSha": self.BASE}))
 
     def test_unresolvable_base_blocks(self):
-        r = wfgate.merge_check_done_blocker(False, None, {"verdict": "pass", "baseSha": self.SHA})
+        r = wfgate.merge_check_done_blocker(False, None, self.BR, self._fresh())
         self.assertIsNotNone(r)
         self.assertIn("could not be resolved", r)
 
     def test_waiver_satisfies_a_non_empty_diff(self):
         self.assertIsNone(
-            wfgate.merge_check_done_blocker(False, self.SHA, None, allow_stale_merge=True))
+            wfgate.merge_check_done_blocker(False, self.BASE, self.BR2, None, allow_stale_merge=True))
 
     def test_waiver_is_irrelevant_to_an_empty_diff(self):
         self.assertIsNone(
-            wfgate.merge_check_done_blocker(True, None, None, allow_stale_merge=False))
+            wfgate.merge_check_done_blocker(True, None, None, None, allow_stale_merge=False))
 
 
 class TestBiggerTask(unittest.TestCase):

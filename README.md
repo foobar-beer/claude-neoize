@@ -168,11 +168,19 @@ there. It fails on a merge conflict or a RED merged tree. It also warns when the
 `origin/main`. Run it with the task id so the verdict is recorded:
 `wf merge-check --task T --test-cmd 'python3 -m unittest discover -s tests'`.
 
-That recorded pass is what makes the gate an enforcement, not a reminder. `wf done` reads the latest
-merge-check for the task and refuses a non-empty-diff task unless it passed against the CURRENT `origin/main`
-HEAD. A pass recorded against an `origin/main` that has since moved is stale and does not count, so main
-moving under a finished branch forces a re-check before DONE. `wf done` resolves current `origin/main` with a
-cheap git read and never runs a merge itself, so its contract stays a read-and-evidence check.
+That recorded pass is what makes the gate an enforcement, not a reminder. A pass is bound to the two commits
+it was taken at: the `origin/main` HEAD it merged against and the branch HEAD it tested. `wf done` reads the
+latest merge-check for the task and refuses a non-empty-diff task unless both commits still stand. A pass
+recorded against an `origin/main` that has since moved is stale, so main moving under a finished branch forces
+a re-check. A pass whose branch has since gained a commit is stale too, so merge-checking a clean branch then
+pushing a breaking commit does not slip through while `origin/main` stands still. `wf done` resolves both
+current HEADs with a cheap git read and never runs a merge itself, so its contract stays a read-and-evidence
+check.
+
+The lead-supplied inputs to these gates (`--diff-file`, `--base`, `--repo`) sit at the lead's own trust
+level. The gate couples a lead's claim to evidence so a tired or hurried lead cannot skip a step by accident;
+it is not an adversarial boundary against a lead who sets out to defeat it, nor does it try to be. A lead who
+points `--repo` at the wrong checkout or feeds a doctored diff is outside its threat model.
 
 So "done" is a state the graph can prove rather than a word a session reports about itself. The knowledge
 layer rebuilds from files, so work state is the only graph-only data. `wf backup` exports it to one JSON

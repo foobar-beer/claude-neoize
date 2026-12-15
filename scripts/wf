@@ -134,25 +134,31 @@ def _fetch_reviews(task_id):
 
 
 def _fetch_latest_merge_check(task_id):
-    """The most recent MergeCheck recorded for the task as {verdict, baseSha}, or None. Ordered by 'at' so
-    a later fail supersedes an earlier pass, which is how the DONE gate judges merge freshness."""
+    """The most recent MergeCheck recorded for the task as {verdict, baseSha, branchSha, branch}, or None.
+    Ordered by 'at' so a later fail supersedes an earlier pass, which is how the DONE gate judges merge
+    freshness. branchSha and branch are SELECTed too, because the gate binds a pass to the branch commit it
+    tested and reads the branch ref name to re-resolve the branch's current HEAD."""
     ok, out = nl.cypher(
         "MATCH (t:Task {product:$product, id:$id})-[:HAS_MERGE_CHECK]->(m:MergeCheck) "
-        "RETURN m.verdict AS verdict, m.baseSha AS baseSha, coalesce(m.at,'') AS at "
+        "RETURN m.verdict AS verdict, m.baseSha AS baseSha, m.branchSha AS branchSha, "
+        "coalesce(m.branch,'') AS branch, coalesce(m.at,'') AS at "
         "ORDER BY m.at DESC, m.id DESC LIMIT 1", {"id": task_id})
     rs = nl.rows(out) if ok else []
     return rs[0] if rs else None
 
 
-def _current_base_sha(base="origin/main", repo=None):
-    """Current origin/main HEAD, resolved with a cheap git read (no fetch, no merge). None when it cannot be
-    read, which the gate treats as unverifiable rather than clean. The DONE gate uses this to reject a
-    merge-check pass recorded against an origin/main that has since moved."""
+def _current_ref_sha(ref, repo=None):
+    """The current commit a git ref points to, resolved with a cheap git read (no fetch, no merge). None when
+    it cannot be read, which the gate treats as unverifiable rather than clean. The DONE gate uses it for
+    both origin/main (to reject a pass recorded against a main that has since moved) and the task's branch
+    (to reject a pass whose branch has gained a commit since the check)."""
+    if not ref:
+        return None
     repo = os.path.abspath(repo or nl.project_dir())
     rc, top, _ = _git(repo, "rev-parse", "--show-toplevel")
     if rc != 0:
         return None
-    rc, sha, _ = _git(top, "rev-parse", "--verify", f"{base}^{{commit}}")
+    rc, sha, _ = _git(top, "rev-parse", "--verify", f"{ref}^{{commit}}")
     return sha if rc == 0 else None
 
 
@@ -507,9 +513,9 @@ def cmd_merge_check(args):
     """Trial-merge a branch into current origin/main in a throwaway worktree and run the suite on the MERGE
     RESULT. This is the gate the DONE gate cannot be. `wf done` only ever sees one branch's diff, so two
     branches that are each green alone can still leave main RED once both land. Judging the merge result
-    catches that before either merges. With --task the verdict and the base sha are recorded as a MergeCheck
-    row so `wf done` can require a fresh pass; without it the run is a standalone pre-merge check and no graph
-    is touched."""
+    catches that before either merges. With --task the verdict, the base sha and the branch sha it tested are
+    recorded as a MergeCheck row so `wf done` can require a fresh pass bound to both commits; without it the
+    run is a standalone pre-merge check and no graph is touched."""
     if args.task and not _require_container():
         return 1
     repo = os.path.abspath(args.repo or nl.project_dir())
@@ -536,6 +542,15 @@ def cmd_merge_check(args):
     if rc != 0:
         return _die(f"branch ref '{branch}' does not resolve in {repo}")
 
+    # Record a branch ref the DONE gate can re-resolve later. A bare "HEAD" is meaningless at done time, so
+    # resolve it to its symbolic branch name when there is one; a detached HEAD keeps the branch sha as its
+    # own anchor. This is what lets the gate re-read the branch's CURRENT head and refuse a pass whose branch
+    # has since gained a commit.
+    branch_ref = branch
+    if branch == "HEAD":
+        rc, name, _ = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        branch_ref = name if (rc == 0 and name and name != "HEAD") else branch_sha
+
     # Stale-base signal: does the branch already contain the base? If not, it is behind current origin/main,
     # the shape that produced the #32 + #33 break. Surfaced loudly; the merge-result run below is the hard gate.
     anc_rc, _, _ = _git(repo, "merge-base", "--is-ancestor", base_sha, branch_sha)
@@ -547,14 +562,22 @@ def cmd_merge_check(args):
     # tree or the branch ref. The worktree is always removed, even on error.
     wt = tempfile.mkdtemp(prefix="wf-mergecheck-")
     merge_conflict = False
+    merge_error = None
     merged_rc = None
     try:
         rc, _, err = _git(repo, "worktree", "add", "--quiet", "--detach", wt, base_sha)
         if rc != 0:
             return _die(f"could not create a trial worktree at {base}: {err}")
-        rc, _, _ = _git(wt, "merge", "--no-ff", "--no-edit", branch_sha)
+        rc, mout, merr = _git(wt, "merge", "--no-ff", "--no-edit", branch_sha)
         if rc != 0:
-            merge_conflict = True
+            # A non-zero merge is not always a conflict. A missing git identity, for one, fails AFTER the
+            # trees merge cleanly, so calling it a conflict would misdiagnose it. Distinguish the two by
+            # whether git reports a conflict; a non-conflict failure is reported as itself.
+            combined = f"{mout}\n{merr}".lower()
+            if "conflict" in combined or "automatic merge failed" in combined:
+                merge_conflict = True
+            else:
+                merge_error = (merr or mout or "git merge failed").strip()
             _git(wt, "merge", "--abort")
         else:
             print(f"wf: merged '{branch}' into '{base}' cleanly; running the suite on the merge result ...",
@@ -564,7 +587,7 @@ def cmd_merge_check(args):
         _git(repo, "worktree", "remove", "--force", wt)
         shutil.rmtree(wt, ignore_errors=True)
 
-    reasons = wfgate.merge_check_blockers(merge_conflict, merged_rc)
+    reasons = wfgate.merge_check_blockers(merge_conflict, merged_rc, merge_error=merge_error)
     verdict = "fail" if reasons else "pass"
 
     # Record the result against the task so the DONE gate can read it. Both a pass and a fail are recorded,
@@ -576,15 +599,15 @@ def cmd_merge_check(args):
             return _die(f"no Task '{args.task}'")
         mc_id = _uid("mc")
         ok, out = _merge_node("MergeCheck", mc_id,
-                              {"taskId": args.task, "baseSha": base_sha,
-                               "branch": branch, "verdict": verdict, "at": _now()})
+                              {"taskId": args.task, "baseSha": base_sha, "branchSha": branch_sha,
+                               "branch": branch_ref, "verdict": verdict, "at": _now()})
         if not _ok(ok, out):
             return _die(f"could not record the merge-check result; nothing was stored")
         ok, out = _merge_rel("Task", args.task, "HAS_MERGE_CHECK", "MergeCheck", mc_id)
         if not _ok(ok, out):
             return _die(f"could not link the merge-check result to task '{args.task}'")
-        print(f"wf: recorded merge-check '{mc_id}' ({verdict}) for task '{args.task}' against "
-              f"{base} {base_sha[:12]}", file=sys.stderr)
+        print(f"wf: recorded merge-check '{mc_id}' ({verdict}) for task '{args.task}': "
+              f"{base} {base_sha[:12]} + {branch_ref} {branch_sha[:12]}", file=sys.stderr)
 
     if reasons:
         print(f"wf: merge-check REFUSED: merging '{branch}' into current '{base}' is not safe to land:",
@@ -644,9 +667,14 @@ def cmd_done(args):
     allow_stale = getattr(args, "allow_stale_merge", False)
     diff_is_empty = not diff_text.strip()
     latest_mc = None if diff_is_empty else _fetch_latest_merge_check(args.task)
-    current_base_sha = None if diff_is_empty else _current_base_sha(args.base, args.repo)
-    merge_reason = wfgate.merge_check_done_blocker(diff_is_empty, current_base_sha, latest_mc,
-                                                   allow_stale_merge=allow_stale)
+    current_base_sha = None if diff_is_empty else _current_ref_sha(args.base, args.repo)
+    # Re-resolve the HEAD of the branch the recorded check tested, so a commit added after the check is
+    # caught even when origin/main has not moved. The branch ref comes from the recorded row.
+    current_branch_sha = None
+    if latest_mc and latest_mc.get("branch"):
+        current_branch_sha = _current_ref_sha(latest_mc.get("branch"), args.repo)
+    merge_reason = wfgate.merge_check_done_blocker(diff_is_empty, current_base_sha, current_branch_sha,
+                                                   latest_mc, allow_stale_merge=allow_stale)
     merge_waived = allow_stale and not diff_is_empty
 
     reasons = []

@@ -2,8 +2,8 @@
 """Integration test for `wf merge-check`: the gate that judges the MERGE RESULT, not the branch alone.
 
 It builds a throwaway git repo that reproduces the exact shape of the neoize #32 + #33 break. One branch
-(#32) tightens a function's signature and lands on main. A second branch (#33) was cut from the old base,
-is green on its own, and adds a caller that still uses the old signature. The two touch disjoint files, so
+(#32) tightens a function's signature and lands on main. A second branch (#33) was cut from the old base.
+It is green on its own and adds a caller that still uses the old signature. The two touch disjoint files, so
 git merges them without a textual conflict, yet the merged tree is RED. The DONE gate never saw this because
 it only ever tested each branch in isolation; `wf merge-check` catches it before either lands.
 
@@ -43,7 +43,7 @@ RUN_SUITE = (
 APP_BASE = "def review(task):\n    return task\n"
 CHECK_APP_BASE = "from app import review\nassert review('t') == 't'\n"
 
-# #32: review now requires a second argument, and #32 updates its own caller in the same commit. Green alone.
+# #32: review now requires a second argument; #32 updates its own caller in the same commit. Green alone.
 APP_PR32 = "def review(task, criterion):\n    return (task, criterion)\n"
 CHECK_APP_PR32 = "from app import review\nassert review('t', 'c') == ('t', 'c')\n"
 
@@ -96,7 +96,7 @@ class TestMergeCheck(unittest.TestCase):
         _git(self.repo, "add", "-A")
         _git(self.repo, "commit", "-q", "-m", "pr33: new caller")
 
-        # #32 branches from the same base, tightens the signature, updates its own caller, and lands on main.
+        # #32 branches from the same base, tightens the signature, updates its own caller then lands on main.
         _git(self.repo, "checkout", "-q", "-b", "pr32", self.base_sha)
         _write(self.repo, "app.py", APP_PR32)
         _write(self.repo, "check_app.py", CHECK_APP_PR32)
@@ -120,8 +120,8 @@ class TestMergeCheck(unittest.TestCase):
         self.assertEqual(self._suite_rc_on("pr33"), 0)
 
     def test_merge_check_catches_green_branch_red_merge(self):
-        # The same #33 branch merged into current main (which now carries #32) is RED, and merge-check
-        # refuses before the merge can land.
+        # The same #33 branch merged into current main (which now carries #32) is RED; merge-check refuses
+        # before the merge can land.
         code, err = _run_merge_check(self.repo, "pr33")
         self.assertEqual(code, 1, "merge-check must refuse a branch that is green alone but RED once merged")
         self.assertIn("RED", err)
@@ -175,7 +175,37 @@ class TestMergeCheck(unittest.TestCase):
         self.assertEqual(rows[0]["verdict"], "fail")
         self.assertEqual(rows[0]["taskId"], "t1")
         main_sha = _git(self.repo, "rev-parse", "main").stdout.strip()
+        pr33_sha = _git(self.repo, "rev-parse", "pr33").stdout.strip()
         self.assertEqual(rows[0]["baseSha"], main_sha)
+        # The branch HEAD it actually tested is recorded too, so the DONE gate can refuse a later commit.
+        self.assertEqual(rows[0]["branchSha"], pr33_sha)
+
+    def test_missing_git_identity_is_not_reported_as_a_conflict(self):
+        # A merge that fails for a missing committer identity merges the trees cleanly but cannot commit. The
+        # CLI must report that as itself, not mislabel it a conflict. Identity is stripped by unsetting the
+        # repo's config and pointing the global/system config at nowhere for the duration.
+        env_keys = ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+                    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"]
+        saved = {k: os.environ.get(k) for k in env_keys}
+        _git(self.repo, "config", "--unset", "user.email")
+        _git(self.repo, "config", "--unset", "user.name")
+        try:
+            os.environ["GIT_CONFIG_GLOBAL"] = os.devnull
+            os.environ["GIT_CONFIG_SYSTEM"] = os.devnull
+            for k in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+                os.environ.pop(k, None)
+            code, err = _run_merge_check(self.repo, "pr33")
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            _git(self.repo, "config", "user.email", "t@example.com")
+            _git(self.repo, "config", "user.name", "Test")
+        self.assertEqual(code, 1)
+        self.assertIn("NOT a merge conflict", err)
+        self.assertNotIn("(merge conflict)", err)
 
 
 if __name__ == "__main__":

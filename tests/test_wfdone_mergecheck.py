@@ -23,6 +23,8 @@ wf = SourceFileLoader("wf", os.path.join(_SCRIPTS, "wf")).load_module()  # noqa:
 
 HEAD = "f1be6d357d093e71bac0cb244b9a9e4d5c48046c"
 OLD = "0000000000000000000000000000000000000000"
+BR = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+BR2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 
 class TestDoneMergeCheckEnforcement(unittest.TestCase):
@@ -54,9 +56,17 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
             return [{"id": "e1", "criterionId": "c1", "kind": "test"}]
         return []
 
-    def _args(self, diff_text, latest_mc, current_sha, allow_stale=False, reason=None):
+    def _args(self, diff_text, latest_mc, current_base, current_branch=None, allow_stale=False, reason=None):
         self._patch("_fetch_latest_merge_check", lambda tid: latest_mc)
-        self._patch("_current_base_sha", lambda base, repo: current_sha)
+        branch_ref = latest_mc.get("branch") if latest_mc else None
+
+        def ref_sha(ref, repo):
+            if ref == "origin/main":
+                return current_base
+            if branch_ref and ref == branch_ref:
+                return current_branch
+            return None
+        self._patch("_current_ref_sha", ref_sha)
         path = os.path.join(tempfile.mkdtemp(prefix="wf-done-"), "d.diff")
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(diff_text)
@@ -73,34 +83,45 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
 
     CODE_DIFF = "+++ b/x.py\n+print('ok')\n"
 
+    def _pass_row(self, base=HEAD, branch_sha=BR):
+        return {"verdict": "pass", "baseSha": base, "branchSha": branch_sha, "branch": "feat/x"}
+
     def test_refuses_with_no_merge_check_recorded(self):
-        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=None, current_sha=HEAD))
+        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=None, current_base=HEAD))
         self.assertEqual(code, 1)
         self.assertIn("no merge-check", text)
         self.assertEqual(self.transitions, [])
 
     def test_refuses_a_stale_pass(self):
-        mc = {"verdict": "pass", "baseSha": OLD}
-        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=mc, current_sha=HEAD))
+        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=self._pass_row(base=OLD),
+                                          current_base=HEAD, current_branch=BR))
         self.assertEqual(code, 1)
         self.assertIn("stale", text)
         self.assertEqual(self.transitions, [])
 
+    def test_refuses_when_the_branch_moved_after_the_pass(self):
+        # Base unchanged, but a commit landed on the branch after the check: the branch sha no longer matches.
+        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=self._pass_row(),
+                                          current_base=HEAD, current_branch=BR2))
+        self.assertEqual(code, 1)
+        self.assertIn("branch moved", text)
+        self.assertEqual(self.transitions, [])
+
     def test_passes_with_a_fresh_pass(self):
-        mc = {"verdict": "pass", "baseSha": HEAD}
-        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=mc, current_sha=HEAD))
+        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=self._pass_row(),
+                                          current_base=HEAD, current_branch=BR))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.transitions, [("t1", "DONE")])
 
     def test_empty_diff_needs_no_merge_check(self):
         # An ops or no-branch task has nothing to merge, so DONE proceeds with no recorded merge-check.
-        code, text = self._run(self._args("", latest_mc=None, current_sha=None))
+        code, text = self._run(self._args("", latest_mc=None, current_base=None))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.transitions, [("t1", "DONE")])
         self.assertIn("no merge-check needed", text)
 
     def test_waiver_passes_and_records_the_waiver(self):
-        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=None, current_sha=HEAD,
+        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=None, current_base=HEAD,
                                           allow_stale=True, reason="hotfix cherry-picked straight to main"))
         self.assertEqual(code, 0, text)
         self.assertEqual(self.transitions, [("t1", "DONE")])
@@ -109,7 +130,7 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
         self.assertEqual(len(waivers), 1)
 
     def test_waiver_requires_a_reason(self):
-        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=None, current_sha=HEAD,
+        code, text = self._run(self._args(self.CODE_DIFF, latest_mc=None, current_base=HEAD,
                                           allow_stale=True, reason=None))
         self.assertEqual(code, 1)
         self.assertIn("--allow-stale-merge requires --reason", text)
