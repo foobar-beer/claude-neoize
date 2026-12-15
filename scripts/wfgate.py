@@ -74,6 +74,50 @@ def is_bigger_task(diff_text, high_risk=False, threshold=DEFAULT_BIGGER_TASK_LIN
     return bool(high_risk) or added_line_count(diff_text) > threshold
 
 
+# --------------------------------------------------------------------------- integration gate (merge-check)
+# A branch can be green on its own and still turn main RED once merged, because the DONE gate only ever sees
+# the branch in isolation. Two branches that each pass alone can leave main broken when both land: neoize #33
+# was cut from main before #32 merged, a test helper never got an argument #33's code had begun reading, and
+# merged main errored on three tests while each branch was green. The durable fix is to judge the MERGE
+# RESULT, not the branch: trial-merge the branch into current origin/main in a throwaway worktree and run the
+# suite there. These helpers are the pure decision half; the CLI does the git work and the run, then hands the
+# outcomes here so the verdict stays testable without a repo.
+
+def stale_base_note(base_is_ancestor):
+    """A warning when the branch does not already contain current origin/main (its base is behind), or None.
+
+    base_is_ancestor is the result of `git merge-base --is-ancestor <base> <branch>`: True when the branch
+    holds every commit on the base. A stale base is not a hard block on its own here, since the merge-result
+    run below is the real catch, but it is exactly the shape that produced the #32 + #33 break, so it is
+    surfaced loudly with the fix. Pure."""
+    if base_is_ancestor:
+        return None
+    return ("the branch base is behind current origin/main (the branch does not contain every commit on "
+            "origin/main), the shape that lets two green branches leave main RED; rebase onto current "
+            "origin/main and re-run the suite, or rely on the merge-result run below")
+
+
+def merge_check_blockers(merge_conflict, merged_test_rc):
+    """Why a trial merge of the branch into current origin/main is NOT safe to land, as a list of
+    human-readable reasons (empty = the merge result is clean and green). Pure.
+
+    merge_conflict: the branch does not merge cleanly into current origin/main.
+    merged_test_rc: the suite's exit code run ON THE MERGE RESULT. 0 is green; None means it was not run,
+    which happens only when the merge itself failed. A non-zero, non-None code is a RED merged tree even
+    when the branch was green alone, the case this gate exists to catch before a merge."""
+    reasons = []
+    if merge_conflict:
+        reasons.append("the branch does not merge cleanly into current origin/main (merge conflict); merge "
+                       "origin/main into the branch or rebase onto it, resolve, then re-run")
+        return reasons
+    if merged_test_rc not in (0, None):
+        reasons.append(f"the test suite is RED on the branch merged into current origin/main "
+                       f"(exit {merged_test_rc}) though the branch may be green alone; a change on "
+                       f"origin/main and one on this branch conflict in substance, not in text, so rebase "
+                       f"onto current origin/main, fix the break, then re-run before merging")
+    return reasons
+
+
 def parse_iso(s):
     """An ISO-8601 timestamp as an aware datetime (UTC assumed when naive), or None when it will not
     parse. Pure. A None return is a parse FAILURE the caller must surface, never silently treat as clean."""

@@ -17,8 +17,10 @@ import argparse
 import difflib
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import datetime
 
@@ -471,6 +473,81 @@ def cmd_scan_diff(args):
     return 1
 
 
+def _git(repo, *args):
+    """Run one git command in `repo`, returning (returncode, stdout, stderr). Never raises for a non-zero
+    git; the caller inspects the code, which is what a gate wants (a failed merge is data, not an error)."""
+    proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
+def cmd_merge_check(args):
+    """Trial-merge a branch into current origin/main in a throwaway worktree and run the suite on the MERGE
+    RESULT. This is the gate the DONE gate cannot be. `wf done` only ever sees one branch's diff, so two
+    branches that are each green alone can still leave main RED once both land. Judging the merge result
+    catches that before either merges. No graph and no container are touched."""
+    repo = os.path.abspath(args.repo or nl.project_dir())
+    rc, top, _ = _git(repo, "rev-parse", "--show-toplevel")
+    if rc != 0:
+        return _die(f"'{repo}' is not a git work tree; pass --repo <checkout>")
+    repo = top
+    base = args.base
+    branch = args.branch or "HEAD"
+
+    # Refresh the base so "current origin/main" means the remote's tip, not a stale local ref. --no-fetch
+    # opts out for an offline or already-fetched run. A fetch failure is a warning, not a stop; the run
+    # continues against the local ref and says so.
+    if args.fetch and "/" in base:
+        remote, ref = base.split("/", 1)
+        frc, _, ferr = _git(repo, "fetch", "--quiet", remote, ref)
+        if frc != 0:
+            print(f"wf: could not fetch {base} ({ferr}); proceeding against the local ref", file=sys.stderr)
+
+    rc, base_sha, _ = _git(repo, "rev-parse", "--verify", f"{base}^{{commit}}")
+    if rc != 0:
+        return _die(f"base ref '{base}' does not resolve in {repo}")
+    rc, branch_sha, _ = _git(repo, "rev-parse", "--verify", f"{branch}^{{commit}}")
+    if rc != 0:
+        return _die(f"branch ref '{branch}' does not resolve in {repo}")
+
+    # Stale-base signal: does the branch already contain the base? If not, it is behind current origin/main,
+    # the shape that produced the #32 + #33 break. Surfaced loudly; the merge-result run below is the hard gate.
+    anc_rc, _, _ = _git(repo, "merge-base", "--is-ancestor", base_sha, branch_sha)
+    note = wfgate.stale_base_note(anc_rc == 0)
+    if note:
+        print(f"wf: note: {note}", file=sys.stderr)
+
+    # Trial-merge in a detached throwaway worktree checked out at the base, so nothing touches the caller's
+    # tree or the branch ref. The worktree is always removed, even on error.
+    wt = tempfile.mkdtemp(prefix="wf-mergecheck-")
+    merge_conflict = False
+    merged_rc = None
+    try:
+        rc, _, err = _git(repo, "worktree", "add", "--quiet", "--detach", wt, base_sha)
+        if rc != 0:
+            return _die(f"could not create a trial worktree at {base}: {err}")
+        rc, _, _ = _git(wt, "merge", "--no-ff", "--no-edit", branch_sha)
+        if rc != 0:
+            merge_conflict = True
+            _git(wt, "merge", "--abort")
+        else:
+            print(f"wf: merged '{branch}' into '{base}' cleanly; running the suite on the merge result ...",
+                  file=sys.stderr)
+            merged_rc = subprocess.run(args.test_cmd, shell=True, cwd=wt).returncode
+    finally:
+        _git(repo, "worktree", "remove", "--force", wt)
+        shutil.rmtree(wt, ignore_errors=True)
+
+    reasons = wfgate.merge_check_blockers(merge_conflict, merged_rc)
+    if reasons:
+        print(f"wf: merge-check REFUSED: merging '{branch}' into current '{base}' is not safe to land:",
+              file=sys.stderr)
+        for r in reasons:
+            print(f"  - {r}", file=sys.stderr)
+        return 1
+    print(f"wf: merge-check clean: '{branch}' merged into current '{base}' builds and the suite is green.")
+    return 0
+
+
 def cmd_done(args):
     if not _require_container():
         return 1
@@ -571,6 +648,10 @@ def cmd_done(args):
         ext_note = f", external review: {verdicts}" + (" (dissent waived)" if ext_waived else "")
     print(f"task '{args.task}' DONE. {len(criteria)} criteria satisfied, "
           f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), {scan_note}{ext_note}.")
+    # This gate judged the branch alone. A branch green here can still turn main RED once it merges with
+    # other work that landed since it was cut, so point at the merge-result gate before the branch lands.
+    print("wf: reminder: before merging, run `wf merge-check --test-cmd <suite>` so a branch green on its "
+          "own does not leave main RED against current origin/main.", file=sys.stderr)
     return 0
 
 
@@ -1044,7 +1125,7 @@ _COMMAND_GROUPS = [
     ("Author work (a lead frames the task)", ["stream", "task", "criterion", "evidence"]),
     ("Task lifecycle (agents drive these)", ["start", "submit", "review", "block", "unblock", "cancel"]),
     ("Decisions for the human owner", ["escalate", "resolve-escalation", "defer"]),
-    ("Gates (a claim must pass to land)", ["scan-diff", "done"]),
+    ("Gates (a claim must pass to land)", ["scan-diff", "merge-check", "done"]),
     ("Inspect", ["open", "pack", "status", "drift", "release-readiness"]),
     ("Back up and restore", ["export", "backup", "import"]),
     ("Maintenance", ["rename-product"]),
@@ -1221,6 +1302,20 @@ def build_parser():
     sd = sub.add_parser("scan-diff", help="scan a unified diff's added lines for provisional-work markers")
     sd.add_argument("file", nargs="?", default="-", help="diff file, or - for stdin")
     sd.set_defaults(func=cmd_scan_diff)
+
+    mc = sub.add_parser("merge-check",
+                        help="trial-merge a branch into current origin/main and run the suite on the merge "
+                             "result, so a branch green alone cannot leave main RED once it lands")
+    mc.add_argument("--base", default="origin/main",
+                    help="the integration target to merge into (default origin/main)")
+    mc.add_argument("--branch", help="the branch to test-merge (default the current HEAD)")
+    mc.add_argument("--repo", help="the checkout to work in (default the project dir)")
+    mc.add_argument("--test-cmd", dest="test_cmd", required=True,
+                    help="the suite to run on the merge result, e.g. "
+                         "'python3 -m unittest discover -s tests'")
+    mc.add_argument("--no-fetch", dest="fetch", action="store_false",
+                    help="do not fetch the base's remote first (use the local ref as it is)")
+    mc.set_defaults(func=cmd_merge_check, fetch=True)
 
     dn = sub.add_parser("done", help="gate: mark a task DONE only if every requirement is met")
     dn.add_argument("task")

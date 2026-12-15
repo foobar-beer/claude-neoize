@@ -494,6 +494,36 @@ class TestReviewerFamily(unittest.TestCase):
         self.assertTrue(wfgate.is_external_reviewer("GROK"))
 
 
+class TestMergeCheckGate(unittest.TestCase):
+    def test_fresh_base_has_no_stale_note(self):
+        self.assertIsNone(wfgate.stale_base_note(True))
+
+    def test_stale_base_warns_with_the_fix(self):
+        note = wfgate.stale_base_note(False)
+        self.assertIsNotNone(note)
+        self.assertIn("behind current origin/main", note)
+        self.assertIn("rebase", note)
+
+    def test_clean_green_merge_has_no_blockers(self):
+        self.assertEqual(wfgate.merge_check_blockers(merge_conflict=False, merged_test_rc=0), [])
+
+    def test_red_merge_result_blocks_even_when_branch_was_green(self):
+        reasons = wfgate.merge_check_blockers(merge_conflict=False, merged_test_rc=3)
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("RED", reasons[0])
+        self.assertIn("exit 3", reasons[0])
+
+    def test_merge_conflict_blocks_and_suppresses_the_suite_reason(self):
+        # When the merge did not apply, the suite was not run (rc None); the conflict is the only reason.
+        reasons = wfgate.merge_check_blockers(merge_conflict=True, merged_test_rc=None)
+        self.assertEqual(len(reasons), 1)
+        self.assertIn("merge cleanly", reasons[0])
+
+    def test_unrun_suite_without_conflict_is_not_a_block(self):
+        # rc None with no conflict means nothing to judge; the gate does not invent a failure.
+        self.assertEqual(wfgate.merge_check_blockers(merge_conflict=False, merged_test_rc=None), [])
+
+
 class TestBiggerTask(unittest.TestCase):
     def test_added_line_count_ignores_headers_and_context(self):
         diff = ("+++ b/f.py\n"

@@ -159,6 +159,13 @@ A task moves through a fixed state machine, `TODO -> IN_PROGRESS -> IN_REVIEW ->
   approver exists for the task. The approver is `NEOIZE_APPROVER` (or `approver` in project.json, default
   `owner`), so parking work is a human decision on the record and no agent approves its own deferral.
 
+The DONE gate judges one branch's diff in isolation, so two branches that each pass alone can still leave
+main RED once both land. One branch is cut before the other merges; the two then conflict in substance
+while git merges them with no textual clash. `wf merge-check` closes that gap by judging the merge result
+rather than the branch. It trial-merges a branch into current `origin/main` in a throwaway worktree and runs
+the suite there. It fails on a merge conflict or a RED merged tree. It also warns when the branch base is
+behind `origin/main`. Run it before a branch merges: `wf merge-check --test-cmd 'python3 -m unittest discover -s tests'`.
+
 So "done" is a state the graph can prove rather than a word a session reports about itself. The knowledge
 layer rebuilds from files, so work state is the only graph-only data. `wf backup` exports it to one JSON
 file per product then commits and pushes it to the private home repo; `wf import` restores it and
@@ -215,6 +222,7 @@ wf stream S --title "..."             # a stream of work; then create tasks unde
 wf task T --stream S --title "..."    # a task (TODO); start / submit move it along the state machine
 wf done T --diff-file D               # the gate: DONE only with evidence, a cross-model pass review, a clean diff
                                       #   a bigger task also needs an external review; waive its dissent with --allow-external-dissent --reason
+wf merge-check --test-cmd '...'       # trial-merge the branch into current origin/main and run the suite on the result
 wf defer T --reason R --approved-by owner   # only with an approved escalation on record (approver is configurable)
 wf backup                             # export work-state then commit and push the private home repo
 wf import                             # restore work-state from the export and re-derive relationships
