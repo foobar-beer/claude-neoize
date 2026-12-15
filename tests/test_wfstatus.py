@@ -71,6 +71,15 @@ def _capture(fn, args):
     return out.getvalue()
 
 
+def _run(fn, args):
+    """Run a command function capturing its exit code, stdout and stderr, so a refusal path can be checked
+    for both its message and its non-zero code."""
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = fn(args)
+    return code, out.getvalue(), err.getvalue()
+
+
 class TestStatusDashboard(unittest.TestCase):
     def test_status_splits_parked_on_a_human_from_the_rest(self):
         routes = [
@@ -135,6 +144,49 @@ class TestPackDashboard(unittest.TestCase):
             text = _capture(wf.cmd_pack, _args(task="t1"))
         self.assertIn("evidence (review)", text)
         self.assertIn("evidence (screenshot)", text)
+
+    def test_pack_drops_the_wait_mark_once_the_escalation_resolves(self):
+        # The clear is derived, so a resolved escalation must leave no WAIT mark and no awaiting-owner line
+        # in the rendered pack, not only in the pure gate.
+        routes = self._routes()
+        routes[4] = ("e.taskId = $id",
+                     [{"id": "esc1", "taskId": "t1", "criterionId": "c1", "resolved": "true",
+                       "resolvedBy": "owner", "reason": "needs a human call"}])
+        with _fake_graph(routes):
+            text = _capture(wf.cmd_pack, _args(task="t1"))
+        self.assertNotIn("[WAIT]", text)
+        self.assertNotIn("awaiting owner (escalation", text)
+
+
+class TestEscalateRefusals(unittest.TestCase):
+    """The three ways wf escalate --criterion must refuse before it writes anything: no --task to anchor
+    it, an unknown criterion and a criterion that belongs to another task."""
+    def _esc_args(self, **kw):
+        base = dict(reason="a human call", task=None, stream=None, criterion=None, by="agent", id=None)
+        base.update(kw)
+        return _args(**base)
+
+    def test_criterion_without_task_refuses(self):
+        with _fake_graph([]):
+            code, _, err = _run(wf.cmd_escalate, self._esc_args(criterion="c1"))
+        self.assertEqual(code, 1)
+        self.assertIn("--criterion needs --task", err)
+
+    def test_unknown_criterion_refuses(self):
+        # _fetch_criterion finds no row, so the criterion is unknown.
+        routes = [("MATCH (c:AcceptanceCriterion {product:$product, id:$id})", [])]
+        with _fake_graph(routes):
+            code, _, err = _run(wf.cmd_escalate, self._esc_args(task="t1", criterion="nope"))
+        self.assertEqual(code, 1)
+        self.assertIn("no AcceptanceCriterion", err)
+
+    def test_criterion_of_another_task_refuses(self):
+        routes = [("MATCH (c:AcceptanceCriterion {product:$product, id:$id})",
+                   [{"id": "c1", "kind": "manual", "taskId": "other-task"}])]
+        with _fake_graph(routes):
+            code, _, err = _run(wf.cmd_escalate, self._esc_args(task="t1", criterion="c1"))
+        self.assertEqual(code, 1)
+        self.assertIn("belongs to task 'other-task'", err)
 
 
 if __name__ == "__main__":

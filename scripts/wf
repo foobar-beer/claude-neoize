@@ -131,16 +131,6 @@ def _fetch_reviews(task_id):
     return nl.rows(out) if ok else []
 
 
-def _fetch_criterion(cid):
-    ok, out = nl.cypher(
-        "MATCH (c:AcceptanceCriterion {product:$product, id:$id}) "
-        "RETURN c.id AS id, c.taskId AS taskId, c.kind AS kind", {"id": cid})
-    if not ok:
-        return None
-    rs = nl.rows(out)
-    return rs[0] if rs else None
-
-
 def _fetch_escalations(task_id):
     ok, out = nl.cypher(
         "MATCH (e:Escalation {product:$product}) WHERE e.taskId = $id "
@@ -813,10 +803,11 @@ def cmd_status(args):
         if open_esc:
             print(f"  open escalations: {len(open_esc)}")
             # An open escalation is a request waiting on the human owner, so the tasks and criteria it
-            # names are parked on a human rather than on work still to do. This line is what makes the
-            # dashboard honest about that split.
+            # names are parked on a human rather than on work still to do. The same pure derivation the
+            # pack uses turns those rows into the awaiting-owner sets, so both surfaces agree on what
+            # parked-on-a-human means and the rule lives in one tested place.
             line = wfgate.format_awaiting_owner(
-                [e.get("taskId") for e in open_esc], [e.get("criterionId") for e in open_esc])
+                wfgate.awaiting_owner_tasks(open_esc), wfgate.awaiting_owner_criteria(open_esc))
             if line:
                 print(f"  {line}")
     findings = _gather_drift()
