@@ -67,6 +67,44 @@ class TestValidate(unittest.TestCase):
     def test_unknown_label(self):
         self.assertTrue(wfschema.validate("Nope", {}))
 
+    def test_new_evidence_kinds_validate(self):
+        # review and screenshot are first-class evidence kinds now, so they stop being filed under the
+        # generic manual or artifact kind.
+        for kind in ("review", "screenshot"):
+            obj = {"id": "e1", "product": "p", "taskId": "t", "kind": kind, "ref": "x"}
+            self.assertEqual(wfschema.validate("Evidence", obj), [], kind)
+
+    def test_existing_evidence_kinds_still_validate(self):
+        # The new kinds are added, not a replacement: every kind that validated before still does.
+        for kind in ("command", "artifact", "diff", "test", "manual"):
+            obj = {"id": "e1", "product": "p", "taskId": "t", "kind": kind, "ref": "x"}
+            self.assertEqual(wfschema.validate("Evidence", obj), [], kind)
+
+    def test_unknown_evidence_kind_still_rejected(self):
+        obj = {"id": "e1", "product": "p", "taskId": "t", "kind": "video", "ref": "x"}
+        self.assertTrue(any("kind=" in p for p in wfschema.validate("Evidence", obj)))
+
+    def test_escalation_accepts_criterion_id(self):
+        # A criterion-level escalation carries criterionId, which is how awaiting-owner is anchored.
+        obj = {"id": "e1", "product": "p", "reason": "human call", "raisedBy": "agent",
+               "taskId": "t1", "criterionId": "c1"}
+        self.assertEqual(wfschema.validate("Escalation", obj), [])
+
+
+class TestEnumFor(unittest.TestCase):
+    def test_evidence_kind_enum_has_new_and_old_kinds(self):
+        kinds = wfschema.enum_for("Evidence", "kind")
+        for k in ("command", "artifact", "diff", "test", "manual", "review", "screenshot"):
+            self.assertIn(k, kinds, k)
+
+    def test_criterion_kind_enum_unchanged(self):
+        self.assertEqual(set(wfschema.enum_for("AcceptanceCriterion", "kind")),
+                         {"test", "artifact", "review", "manual"})
+
+    def test_no_enum_is_empty_list(self):
+        self.assertEqual(wfschema.enum_for("Task", "id"), [])
+        self.assertEqual(wfschema.enum_for("Nope", "whatever"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

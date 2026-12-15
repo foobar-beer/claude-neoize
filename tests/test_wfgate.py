@@ -592,6 +592,59 @@ class TestExternalReviewerGate(unittest.TestCase):
         self.assertEqual(r, [])
 
 
+class TestAwaitingOwner(unittest.TestCase):
+    """The derived awaiting-owner state: a criterion or task is parked on the human owner exactly while an
+    open escalation names it. It clears the moment that escalation resolves. Pure, no graph."""
+    def test_open_escalation_marks_its_criterion(self):
+        esc = [{"id": "e1", "taskId": "t1", "criterionId": "c1", "resolved": "false"}]
+        self.assertEqual(wfgate.awaiting_owner_criteria(esc), {"c1"})
+        self.assertEqual(wfgate.awaiting_owner_tasks(esc), {"t1"})
+
+    def test_resolved_escalation_clears_the_state(self):
+        esc = [{"id": "e1", "taskId": "t1", "criterionId": "c1", "resolved": "true", "resolvedBy": "owner"}]
+        self.assertEqual(wfgate.awaiting_owner_criteria(esc), set())
+        self.assertEqual(wfgate.awaiting_owner_tasks(esc), set())
+
+    def test_task_level_escalation_parks_the_task_without_a_criterion(self):
+        # An escalation that names no criterion still parks its task on the owner; only the criterion set
+        # is empty.
+        esc = [{"id": "e1", "taskId": "t1", "resolved": "false"}]
+        self.assertEqual(wfgate.awaiting_owner_tasks(esc), {"t1"})
+        self.assertEqual(wfgate.awaiting_owner_criteria(esc), set())
+
+    def test_empty_and_none_are_safe(self):
+        self.assertEqual(wfgate.awaiting_owner_criteria([]), set())
+        self.assertEqual(wfgate.awaiting_owner_tasks(None), set())
+
+    def test_truthy_reads_graph_string_booleans(self):
+        # cypher-shell stringifies booleans, so 'true'/'1'/'yes' all count as resolved.
+        for val in ("true", "True", "1", "yes", "YES"):
+            esc = [{"id": "e1", "taskId": "t1", "criterionId": "c1", "resolved": val}]
+            self.assertEqual(wfgate.awaiting_owner_criteria(esc), set(), val)
+
+
+class TestFormatAwaitingOwner(unittest.TestCase):
+    """The dashboard line that tells parked-on-a-human apart from parked-on-work. Pure, so the exact text
+    the status board prints is tested here without a graph."""
+    def test_empty_when_nothing_parked(self):
+        self.assertEqual(wfgate.format_awaiting_owner([], []), "")
+
+    def test_single_task_and_criterion(self):
+        line = wfgate.format_awaiting_owner(["t1"], ["c1"])
+        self.assertEqual(line, "awaiting owner: 1 task parked on the human owner (1 criterion named)")
+
+    def test_plural_tasks_and_criteria_with_dedupe(self):
+        line = wfgate.format_awaiting_owner(["t1", "t1", "t2"], ["c1", "c2"])
+        self.assertEqual(line, "awaiting owner: 2 tasks parked on the human owner (2 criteria named)")
+
+    def test_task_only_omits_the_criterion_clause(self):
+        self.assertEqual(wfgate.format_awaiting_owner(["t1"], []),
+                         "awaiting owner: 1 task parked on the human owner")
+
+    def test_blanks_are_ignored(self):
+        self.assertEqual(wfgate.format_awaiting_owner(["", None], ["", None]), "")
+
+
 class TestQueryFailureFinding(unittest.TestCase):
     def test_no_failures_is_none(self):
         self.assertIsNone(wfgate.query_failure_finding([]))

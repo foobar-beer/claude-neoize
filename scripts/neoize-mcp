@@ -73,6 +73,7 @@ _WF = os.path.join(_HERE, "wf")                        # the work-state CLI the 
 
 sys.path.insert(0, _HERE)
 import neoizelib  # noqa: E402  the ONE product resolver, shared with the CLI, wf and the hook
+import wfschema   # noqa: E402  the ONE work-state schema reader, so the MCP tool enums match the CLI
 
 # A read query must not carry any of these write clauses. Word-boundary matched, case-insensitive.
 WRITE_CLAUSE = re.compile(
@@ -431,6 +432,8 @@ def tool_wf_escalate(args):
         sub += ["--task", a["task"]]
     if a.get("stream"):
         sub += ["--stream", a["stream"]]
+    if a.get("criterion"):
+        sub += ["--criterion", a["criterion"]]
     if a.get("by"):
         sub += ["--by", a["by"]]
     return _wf(*sub)
@@ -644,12 +647,12 @@ TOOLS = [
     {
         "name": "wf_criterion",
         "description": "MUTATING. Add an acceptance criterion to a task.",
-        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "text": {"type": "string"}, "kind": {"type": "string", "enum": ["test", "artifact", "review", "manual"]}, "id": {"type": "string"}}, "required": ["task", "text", "kind"]}
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "text": {"type": "string"}, "kind": {"type": "string", "enum": wfschema.enum_for("AcceptanceCriterion", "kind")}, "id": {"type": "string"}}, "required": ["task", "text", "kind"]}
     },
     {
         "name": "wf_evidence",
-        "description": "MUTATING. Record evidence, optionally satisfying a criterion: a command+exit, artifact path, diff sha or test result.",
-        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "criterion": {"type": "string"}, "kind": {"type": "string", "enum": ["command", "artifact", "diff", "test", "manual"]}, "ref": {"type": "string"}, "by": {"type": "string"}, "id": {"type": "string"}}, "required": ["task", "kind", "ref"]}
+        "description": "MUTATING. Record evidence, optionally satisfying a criterion: a command+exit, artifact path, diff sha, test result, a review result or a screenshot.",
+        "inputSchema": {"type": "object", "properties": {"task": {"type": "string"}, "criterion": {"type": "string"}, "kind": {"type": "string", "enum": wfschema.enum_for("Evidence", "kind")}, "ref": {"type": "string"}, "by": {"type": "string"}, "id": {"type": "string"}}, "required": ["task", "kind", "ref"]}
     },
     {
         "name": "wf_review",
@@ -668,8 +671,8 @@ TOOLS = [
     },
     {
         "name": "wf_escalate",
-        "description": "MUTATING. Raise an Escalation for the configured deferral approver (the human owner), the only one who can approve a deferral.",
-        "inputSchema": {"type": "object", "properties": {"reason": {"type": "string"}, "task": {"type": "string"}, "stream": {"type": "string"}, "by": {"type": "string"}}, "required": ["reason"]}
+        "description": "MUTATING. Raise an Escalation for the configured deferral approver (the human owner), the only one who can approve a deferral. Pass criterion (with task) to mark that acceptance criterion awaiting-owner until the escalation is resolved.",
+        "inputSchema": {"type": "object", "properties": {"reason": {"type": "string"}, "task": {"type": "string"}, "stream": {"type": "string"}, "criterion": {"type": "string", "description": "An acceptance criterion this is parked on; needs task and the criterion must belong to it."}, "by": {"type": "string"}}, "required": ["reason"]}
     },
     {
         "name": "wf_done",
