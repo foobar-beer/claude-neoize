@@ -154,17 +154,25 @@ A task moves through a fixed state machine, `TODO -> IN_PROGRESS -> IN_REVIEW ->
   - every acceptance criterion has evidence of how it was met;
   - a `pass` review exists from a Claude-family model other than the one that implemented the task;
   - a diff scan of the change finds no provisional-work markers (a `TODO`, a `NotImplemented`, a `.skip`, a "for now");
+  - a task with a non-empty diff carries a fresh merge-check pass (see below); a task with an empty diff is exempt, since it has nothing to merge. A stale pass is waivable with `wf done --allow-stale-merge --reason`;
   - a bigger task (a diff over the threshold, or one flagged high-risk) also carries a current external review. An external reviewer is a second opinion from outside the Claude family. It never counts as the cross-model pass. Its dissent blocks until addressed or waived with `wf done --allow-external-dissent --reason`.
 - **DEFERRED** goes only through `wf defer`, which refuses unless a resolution approved by the configured
   approver exists for the task. The approver is `NEOIZE_APPROVER` (or `approver` in project.json, default
   `owner`), so parking work is a human decision on the record and no agent approves its own deferral.
 
-The DONE gate judges one branch's diff in isolation, so two branches that each pass alone can still leave
-main RED once both land. One branch is cut before the other merges; the two then conflict in substance
-while git merges them with no textual clash. `wf merge-check` closes that gap by judging the merge result
-rather than the branch. It trial-merges a branch into current `origin/main` in a throwaway worktree and runs
-the suite there. It fails on a merge conflict or a RED merged tree. It also warns when the branch base is
-behind `origin/main`. Run it before a branch merges: `wf merge-check --test-cmd 'python3 -m unittest discover -s tests'`.
+A branch's diff passes the DONE gate in isolation, so two branches that each pass alone can still leave main
+RED once both land. One branch is cut before the other merges; the two then conflict in substance while git
+merges them with no textual clash. `wf merge-check` closes that gap by judging the merge result rather than
+the branch. It trial-merges a branch into current `origin/main` in a throwaway worktree and runs the suite
+there. It fails on a merge conflict or a RED merged tree. It also warns when the branch base is behind
+`origin/main`. Run it with the task id so the verdict is recorded:
+`wf merge-check --task T --test-cmd 'python3 -m unittest discover -s tests'`.
+
+That recorded pass is what makes the gate an enforcement, not a reminder. `wf done` reads the latest
+merge-check for the task and refuses a non-empty-diff task unless it passed against the CURRENT `origin/main`
+HEAD. A pass recorded against an `origin/main` that has since moved is stale and does not count, so main
+moving under a finished branch forces a re-check before DONE. `wf done` resolves current `origin/main` with a
+cheap git read and never runs a merge itself, so its contract stays a read-and-evidence check.
 
 So "done" is a state the graph can prove rather than a word a session reports about itself. The knowledge
 layer rebuilds from files, so work state is the only graph-only data. `wf backup` exports it to one JSON
@@ -220,9 +228,10 @@ wf help                               # a grouped overview of every command; `wf
 wf migrate                            # create the work-state constraints (once per server)
 wf stream S --title "..."             # a stream of work; then create tasks under it
 wf task T --stream S --title "..."    # a task (TODO); start / submit move it along the state machine
+wf merge-check --task T --test-cmd '...' # trial-merge the branch into current origin/main, run the suite, record the verdict
 wf done T --diff-file D               # the gate: DONE only with evidence, a cross-model pass review, a clean diff
+                                      #   a non-empty diff also needs a fresh merge-check pass; waive a stale one with --allow-stale-merge --reason
                                       #   a bigger task also needs an external review; waive its dissent with --allow-external-dissent --reason
-wf merge-check --test-cmd '...'       # trial-merge the branch into current origin/main and run the suite on the result
 wf defer T --reason R --approved-by owner   # only with an approved escalation on record (approver is configurable)
 wf backup                             # export work-state then commit and push the private home repo
 wf import                             # restore work-state from the export and re-derive relationships

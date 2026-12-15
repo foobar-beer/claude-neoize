@@ -524,6 +524,47 @@ class TestMergeCheckGate(unittest.TestCase):
         self.assertEqual(wfgate.merge_check_blockers(merge_conflict=False, merged_test_rc=None), [])
 
 
+class TestMergeCheckDoneBlocker(unittest.TestCase):
+    SHA = "f1be6d357d093e71bac0cb244b9a9e4d5c48046c"
+    OLD = "0000000000000000000000000000000000000000"
+
+    def test_empty_diff_is_exempt(self):
+        # An ops or no-branch task has nothing to merge, so the requirement does not apply even with no row.
+        self.assertIsNone(wfgate.merge_check_done_blocker(True, None, None))
+
+    def test_no_recorded_merge_check_blocks(self):
+        r = wfgate.merge_check_done_blocker(False, self.SHA, None)
+        self.assertIsNotNone(r)
+        self.assertIn("no merge-check", r)
+
+    def test_failed_merge_check_blocks(self):
+        r = wfgate.merge_check_done_blocker(False, self.SHA, {"verdict": "fail", "baseSha": self.SHA})
+        self.assertIsNotNone(r)
+        self.assertIn("not a pass", r)
+
+    def test_stale_pass_blocks_when_main_moved(self):
+        r = wfgate.merge_check_done_blocker(False, self.SHA, {"verdict": "pass", "baseSha": self.OLD})
+        self.assertIsNotNone(r)
+        self.assertIn("stale", r)
+
+    def test_fresh_pass_satisfies(self):
+        self.assertIsNone(
+            wfgate.merge_check_done_blocker(False, self.SHA, {"verdict": "pass", "baseSha": self.SHA}))
+
+    def test_unresolvable_base_blocks(self):
+        r = wfgate.merge_check_done_blocker(False, None, {"verdict": "pass", "baseSha": self.SHA})
+        self.assertIsNotNone(r)
+        self.assertIn("could not be resolved", r)
+
+    def test_waiver_satisfies_a_non_empty_diff(self):
+        self.assertIsNone(
+            wfgate.merge_check_done_blocker(False, self.SHA, None, allow_stale_merge=True))
+
+    def test_waiver_is_irrelevant_to_an_empty_diff(self):
+        self.assertIsNone(
+            wfgate.merge_check_done_blocker(True, None, None, allow_stale_merge=False))
+
+
 class TestBiggerTask(unittest.TestCase):
     def test_added_line_count_ignores_headers_and_context(self):
         diff = ("+++ b/f.py\n"

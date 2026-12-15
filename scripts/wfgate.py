@@ -118,6 +118,41 @@ def merge_check_blockers(merge_conflict, merged_test_rc):
     return reasons
 
 
+def merge_check_done_blocker(diff_is_empty, current_base_sha, latest_merge_check, allow_stale_merge=False):
+    """Why the fresh-merge-check requirement blocks DONE, as one human-readable reason or None (satisfied).
+    Pure. This is what couples the DONE gate to merge-check so the integration proof is enforced, not an
+    opt-in a lead has to remember. The CLI resolves the inputs (a cheap git read for current_base_sha, the
+    latest recorded row for latest_merge_check) and records any waiver; this only decides.
+
+    diff_is_empty: the task's supplied diff is empty, so there is nothing to merge (an ops or no-branch task)
+      and the requirement does not apply. This is the exemption that keeps those tasks working.
+    current_base_sha: current origin/main HEAD as the CLI resolved it, or None when it could not be read.
+    latest_merge_check: the most recent recorded merge-check for the task as {verdict, baseSha}, or None.
+    allow_stale_merge: the lead waived the requirement with a reason (the CLI records the waiver as Evidence)."""
+    if diff_is_empty:
+        return None
+    if allow_stale_merge:
+        return None
+    if not current_base_sha:
+        return ("the fresh-merge-check requirement cannot be verified because current origin/main HEAD "
+                "could not be resolved here; run wf done where origin/main is readable, or waive with "
+                "--allow-stale-merge --reason")
+    if not latest_merge_check:
+        return ("no merge-check has been recorded for this task, so its merge into current origin/main is "
+                "unproven; run `wf merge-check --task <id> --test-cmd <suite>` against current origin/main, "
+                "then re-run (or waive with --allow-stale-merge --reason)")
+    verdict = latest_merge_check.get("verdict")
+    if verdict != "pass":
+        return (f"the latest merge-check for this task is '{verdict}', not a pass; fix the merge into "
+                f"current origin/main and re-run `wf merge-check --task <id>` before DONE")
+    recorded = latest_merge_check.get("baseSha")
+    if recorded != current_base_sha:
+        return (f"the recorded merge-check passed against origin/main {str(recorded)[:12]} but origin/main "
+                f"is now {str(current_base_sha)[:12]}; main moved since the check, so the pass is stale - "
+                f"re-run `wf merge-check --task <id>` against current origin/main before DONE")
+    return None
+
+
 def parse_iso(s):
     """An ISO-8601 timestamp as an aware datetime (UTC assumed when naive), or None when it will not
     parse. Pure. A None return is a parse FAILURE the caller must surface, never silently treat as clean."""

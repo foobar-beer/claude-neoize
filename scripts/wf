@@ -133,6 +133,29 @@ def _fetch_reviews(task_id):
     return nl.rows(out) if ok else []
 
 
+def _fetch_latest_merge_check(task_id):
+    """The most recent MergeCheck recorded for the task as {verdict, baseSha}, or None. Ordered by 'at' so
+    a later fail supersedes an earlier pass, which is how the DONE gate judges merge freshness."""
+    ok, out = nl.cypher(
+        "MATCH (t:Task {product:$product, id:$id})-[:HAS_MERGE_CHECK]->(m:MergeCheck) "
+        "RETURN m.verdict AS verdict, m.baseSha AS baseSha, coalesce(m.at,'') AS at "
+        "ORDER BY m.at DESC, m.id DESC LIMIT 1", {"id": task_id})
+    rs = nl.rows(out) if ok else []
+    return rs[0] if rs else None
+
+
+def _current_base_sha(base="origin/main", repo=None):
+    """Current origin/main HEAD, resolved with a cheap git read (no fetch, no merge). None when it cannot be
+    read, which the gate treats as unverifiable rather than clean. The DONE gate uses this to reject a
+    merge-check pass recorded against an origin/main that has since moved."""
+    repo = os.path.abspath(repo or nl.project_dir())
+    rc, top, _ = _git(repo, "rev-parse", "--show-toplevel")
+    if rc != 0:
+        return None
+    rc, sha, _ = _git(top, "rev-parse", "--verify", f"{base}^{{commit}}")
+    return sha if rc == 0 else None
+
+
 def _fetch_escalations(task_id):
     ok, out = nl.cypher(
         "MATCH (e:Escalation {product:$product}) WHERE e.taskId = $id "
@@ -484,7 +507,11 @@ def cmd_merge_check(args):
     """Trial-merge a branch into current origin/main in a throwaway worktree and run the suite on the MERGE
     RESULT. This is the gate the DONE gate cannot be. `wf done` only ever sees one branch's diff, so two
     branches that are each green alone can still leave main RED once both land. Judging the merge result
-    catches that before either merges. No graph and no container are touched."""
+    catches that before either merges. With --task the verdict and the base sha are recorded as a MergeCheck
+    row so `wf done` can require a fresh pass; without it the run is a standalone pre-merge check and no graph
+    is touched."""
+    if args.task and not _require_container():
+        return 1
     repo = os.path.abspath(args.repo or nl.project_dir())
     rc, top, _ = _git(repo, "rev-parse", "--show-toplevel")
     if rc != 0:
@@ -538,6 +565,27 @@ def cmd_merge_check(args):
         shutil.rmtree(wt, ignore_errors=True)
 
     reasons = wfgate.merge_check_blockers(merge_conflict, merged_rc)
+    verdict = "fail" if reasons else "pass"
+
+    # Record the result against the task so the DONE gate can read it. Both a pass and a fail are recorded,
+    # so the trail is honest and a later fail supersedes an earlier pass the way a review does; the gate
+    # reads only the LATEST row. A failed write stops here loudly rather than leaving the gate to accept a
+    # pass that was never stored.
+    if args.task:
+        if not _node_exists("Task", args.task):
+            return _die(f"no Task '{args.task}'")
+        mc_id = _uid("mc")
+        ok, out = _merge_node("MergeCheck", mc_id,
+                              {"taskId": args.task, "baseSha": base_sha,
+                               "branch": branch, "verdict": verdict, "at": _now()})
+        if not _ok(ok, out):
+            return _die(f"could not record the merge-check result; nothing was stored")
+        ok, out = _merge_rel("Task", args.task, "HAS_MERGE_CHECK", "MergeCheck", mc_id)
+        if not _ok(ok, out):
+            return _die(f"could not link the merge-check result to task '{args.task}'")
+        print(f"wf: recorded merge-check '{mc_id}' ({verdict}) for task '{args.task}' against "
+              f"{base} {base_sha[:12]}", file=sys.stderr)
+
     if reasons:
         print(f"wf: merge-check REFUSED: merging '{branch}' into current '{base}' is not safe to land:",
               file=sys.stderr)
@@ -555,6 +603,8 @@ def cmd_done(args):
         return _die("--allow-markers requires --reason explaining why the markers are acceptable")
     if getattr(args, "allow_external_dissent", False) and not args.reason:
         return _die("--allow-external-dissent requires --reason explaining why the dissent is acceptable")
+    if getattr(args, "allow_stale_merge", False) and not args.reason:
+        return _die("--allow-stale-merge requires --reason explaining why a fresh merge-check is not needed")
     task = _fetch_task(args.task)
     if not task:
         return _die(f"no Task '{args.task}'")
@@ -587,10 +637,24 @@ def cmd_done(args):
     waived = bool(diff_findings) and getattr(args, "allow_markers", False)
     markers = sorted({m for m, _, _ in diff_findings})
 
+    # Fresh-merge-check enforcement. A non-empty diff means there is code to merge, so DONE requires a
+    # recorded merge-check that PASSED against the CURRENT origin/main HEAD. An empty diff (an ops or
+    # no-branch task) has nothing to merge and is exempt. --allow-stale-merge waives the requirement with a
+    # recorded reason. wf done resolves current origin/main with a cheap git read; it never runs a merge.
+    allow_stale = getattr(args, "allow_stale_merge", False)
+    diff_is_empty = not diff_text.strip()
+    latest_mc = None if diff_is_empty else _fetch_latest_merge_check(args.task)
+    current_base_sha = None if diff_is_empty else _current_base_sha(args.base, args.repo)
+    merge_reason = wfgate.merge_check_done_blocker(diff_is_empty, current_base_sha, latest_mc,
+                                                   allow_stale_merge=allow_stale)
+    merge_waived = allow_stale and not diff_is_empty
+
     reasons = []
     if diff_findings and not waived:
         reasons.append(f"diff scan found {len(diff_findings)} provisional-work marker(s): "
                        + ", ".join(markers))
+    if merge_reason:
+        reasons.append(merge_reason)
     reasons += wfgate.done_blockers(task, criteria, evidence, reviews,
                                     bigger_task=bigger, allow_external_dissent=allow_ext)
 
@@ -637,6 +701,15 @@ def cmd_done(args):
                 f"external review dissent WAIVED ({findings_note}); reason: {args.reason}") is None:
             return _die("could not record the external-dissent waiver evidence; task NOT marked DONE")
 
+    if merge_waived:
+        # The fresh-merge-check requirement was waived, so there is no proof the merge is clean. Record the
+        # waiver and its reason, never a clean note, so the override is on the record beside what it skipped.
+        print(f"wf: fresh merge-check WAIVED by --allow-stale-merge", file=sys.stderr)
+        print(f"     reason: {args.reason}", file=sys.stderr)
+        if _record_evidence("manual",
+                f"fresh merge-check WAIVED; reason: {args.reason}") is None:
+            return _die("could not record the stale-merge waiver evidence; task NOT marked DONE")
+
     ok, msg = _transition(args.task, "DONE")
     if not ok:
         return _die(msg)
@@ -646,12 +719,15 @@ def cmd_done(args):
     if ext_latest:
         verdicts = ", ".join(f"{r.get('reviewer')}={r.get('verdict')}" for r in ext_latest)
         ext_note = f", external review: {verdicts}" + (" (dissent waived)" if ext_waived else "")
+    if diff_is_empty:
+        merge_note = "no merge-check needed (empty diff)"
+    elif merge_waived:
+        merge_note = "fresh merge-check waived"
+    else:
+        merge_note = f"fresh merge-check pass against origin/main {str(current_base_sha)[:12]}"
     print(f"task '{args.task}' DONE. {len(criteria)} criteria satisfied, "
-          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), {scan_note}{ext_note}.")
-    # This gate judged the branch alone. A branch green here can still turn main RED once it merges with
-    # other work that landed since it was cut, so point at the merge-result gate before the branch lands.
-    print("wf: reminder: before merging, run `wf merge-check --test-cmd <suite>` so a branch green on its "
-          "own does not leave main RED against current origin/main.", file=sys.stderr)
+          f"{len([r for r in reviews if r.get('verdict') == 'pass'])} passing review(s), {scan_note}, "
+          f"{merge_note}{ext_note}.")
     return 0
 
 
@@ -999,6 +1075,7 @@ _REL_DERIVATIONS = [
     "MATCH (t:Task),(b:Blocker) WHERE t.product=$product AND b.product=$product AND b.taskId=t.id MERGE (t)-[:BLOCKED_BY]->(b)",
     "MATCH (e:Escalation),(t:Task) WHERE e.product=$product AND t.product=$product AND e.taskId=t.id MERGE (e)-[:OF_TASK]->(t)",
     "MATCH (e:Escalation),(c:AcceptanceCriterion) WHERE e.product=$product AND c.product=$product AND e.criterionId=c.id MERGE (e)-[:OF_CRITERION]->(c)",
+    "MATCH (t:Task),(m:MergeCheck) WHERE t.product=$product AND m.product=$product AND m.taskId=t.id MERGE (t)-[:HAS_MERGE_CHECK]->(m)",
 ]
 
 
@@ -1306,6 +1383,9 @@ def build_parser():
     mc = sub.add_parser("merge-check",
                         help="trial-merge a branch into current origin/main and run the suite on the merge "
                              "result, so a branch green alone cannot leave main RED once it lands")
+    mc.add_argument("--task",
+                    help="record the verdict and base sha as a MergeCheck on this task, so `wf done` can "
+                         "require a fresh pass; omit for a standalone pre-merge check that touches no graph")
     mc.add_argument("--base", default="origin/main",
                     help="the integration target to merge into (default origin/main)")
     mc.add_argument("--branch", help="the branch to test-merge (default the current HEAD)")
@@ -1337,8 +1417,18 @@ def build_parser():
                     help=f"added-line count above which a task counts as bigger and needs a current "
                          f"external review (default {wfgate.DEFAULT_BIGGER_TASK_LINES}; a high-risk task "
                          f"is always bigger)")
-    dn.add_argument("--reason", help="why the waived markers or external dissent are acceptable "
-                                     "(required with --allow-markers or --allow-external-dissent)")
+    dn.add_argument("--allow-stale-merge", dest="allow_stale_merge", action="store_true",
+                    help="waive the fresh-merge-check requirement for this task (needs --reason). A "
+                         "non-empty diff normally needs a recorded merge-check that passed against current "
+                         "origin/main; use this only when that is genuinely not applicable. The waiver and "
+                         "its reason are recorded as Evidence on the task.")
+    dn.add_argument("--base", default="origin/main",
+                    help="the integration branch whose current HEAD a recorded merge-check must match "
+                         "(default origin/main); resolved with a cheap git read, never merged")
+    dn.add_argument("--repo", help="the checkout to resolve the base in (default the project dir)")
+    dn.add_argument("--reason", help="why the waived markers, external dissent or stale merge-check are "
+                                     "acceptable (required with --allow-markers, --allow-external-dissent "
+                                     "or --allow-stale-merge)")
     dn.set_defaults(func=cmd_done)
 
     op = sub.add_parser("open", help="list open tasks (not DONE or DEFERRED)")

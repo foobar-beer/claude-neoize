@@ -66,7 +66,7 @@ def _write(repo, name, text):
 
 def _run_merge_check(repo, branch, base="main", test_cmd=None):
     """Drive cmd_merge_check in-process and return (exit_code, stderr_text)."""
-    ns = argparse.Namespace(repo=repo, branch=branch, base=base, fetch=False,
+    ns = argparse.Namespace(repo=repo, branch=branch, base=base, fetch=False, task=None,
                             test_cmd=test_cmd or f"{sys.executable} run_suite.py")
     err = io.StringIO()
     with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
@@ -149,6 +149,33 @@ class TestMergeCheck(unittest.TestCase):
         code, err = _run_merge_check(self.repo, "pr_conflict")
         self.assertEqual(code, 1)
         self.assertIn("merge cleanly", err)
+
+    def test_task_records_the_row_wf_done_reads(self):
+        # With --task, the RED merge is recorded as a MergeCheck carrying the verdict and the base sha, which
+        # is exactly what the DONE gate reads to require a fresh pass. The graph writes are stubbed so no
+        # live Neo4j is needed; the real base sha comes from git.
+        recorded = []
+        originals = {name: getattr(wf, name) for name in
+                     ("_require_container", "_node_exists", "_merge_node", "_merge_rel")}
+        try:
+            wf._require_container = lambda: True
+            wf._node_exists = lambda label, nid: True
+            wf._merge_node = lambda label, nid, props: (recorded.append((label, props)) or (True, ""))
+            wf._merge_rel = lambda *a: (True, "")
+            ns = argparse.Namespace(repo=self.repo, branch="pr33", base="main", fetch=False, task="t1",
+                                    test_cmd=f"{sys.executable} run_suite.py")
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                code = wf.cmd_merge_check(ns)
+        finally:
+            for name, fn in originals.items():
+                setattr(wf, name, fn)
+        self.assertEqual(code, 1)
+        rows = [p for label, p in recorded if label == "MergeCheck"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["verdict"], "fail")
+        self.assertEqual(rows[0]["taskId"], "t1")
+        main_sha = _git(self.repo, "rev-parse", "main").stdout.strip()
+        self.assertEqual(rows[0]["baseSha"], main_sha)
 
 
 if __name__ == "__main__":

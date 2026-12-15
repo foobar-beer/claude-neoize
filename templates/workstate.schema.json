@@ -175,6 +175,26 @@
         "costEstimate": { "type": "number" },
         "model": { "type": "string" }
       }
+    },
+    "MergeCheck": {
+      "type": "object",
+      "required": ["id", "product", "taskId", "baseSha", "verdict"],
+      "properties": {
+        "id": { "type": "string" },
+        "product": { "type": "string" },
+        "taskId": { "type": "string" },
+        "baseSha": {
+          "type": "string",
+          "description": "The current origin/main HEAD that the branch was trial-merged against. The DONE gate accepts a pass only while this still equals current origin/main; once main moves the pass is stale."
+        },
+        "branch": { "type": "string" },
+        "verdict": {
+          "type": "string",
+          "enum": ["pass", "fail"],
+          "description": "pass only when the branch merged cleanly into current origin/main and the suite was green on the merge result; fail on a merge conflict or a RED merged tree."
+        },
+        "at": { "type": "string" }
+      }
     }
   }
 }
