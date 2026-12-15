@@ -502,10 +502,13 @@ def cmd_scan_diff(args):
     return 1
 
 
-def _git(repo, *args):
+def _git(repo, *args, env=None):
     """Run one git command in `repo`, returning (returncode, stdout, stderr). Never raises for a non-zero
-    git; the caller inspects the code, which is what a gate wants (a failed merge is data, not an error)."""
-    proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    git; the caller inspects the code, which is what a gate wants (a failed merge is data, not an error).
+    env, when given, is overlaid on the current environment (used to force C locale so git's output is
+    stable English for text matching)."""
+    runenv = {**os.environ, **env} if env else None
+    proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=runenv)
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
 
 
@@ -549,6 +552,8 @@ def cmd_merge_check(args):
     branch_ref = branch
     if branch == "HEAD":
         rc, name, _ = _git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        # A detached HEAD has no branch name, so record the sha as its own ref. The gate then re-resolves it
+        # to itself, so the branch-moved check can never fire for a detached check (harmless, by design).
         branch_ref = name if (rc == 0 and name and name != "HEAD") else branch_sha
 
     # Stale-base signal: does the branch already contain the base? If not, it is behind current origin/main,
@@ -568,7 +573,9 @@ def cmd_merge_check(args):
         rc, _, err = _git(repo, "worktree", "add", "--quiet", "--detach", wt, base_sha)
         if rc != 0:
             return _die(f"could not create a trial worktree at {base}: {err}")
-        rc, mout, merr = _git(wt, "merge", "--no-ff", "--no-edit", branch_sha)
+        # Force the C locale so the conflict detection below matches git's stable English output rather than
+        # a translated message under a non-English LANG (which would mislabel a real conflict).
+        rc, mout, merr = _git(wt, "merge", "--no-ff", "--no-edit", branch_sha, env={"LC_ALL": "C"})
         if rc != 0:
             # A non-zero merge is not always a conflict. A missing git identity, for one, fails AFTER the
             # trees merge cleanly, so calling it a conflict would misdiagnose it. Distinguish the two by

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Integration test for `wf merge-check`: the gate that judges the MERGE RESULT, not the branch alone.
+"""Integration test for `wf merge-check`, the gate that judges the MERGE RESULT rather than the branch alone.
 
 It builds a throwaway git repo that reproduces the exact shape of the neoize #32 + #33 break. One branch
 (#32) tightens a function's signature and lands on main. A second branch (#33) was cut from the old base.
@@ -28,8 +28,8 @@ _SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scrip
 sys.path.insert(0, _SCRIPTS)
 wf = SourceFileLoader("wf", os.path.join(_SCRIPTS, "wf")).load_module()  # noqa: E402
 
-# A dependency-free suite runner committed into the fixture repo: it runs every test_*.py in the working
-# directory quietly and exits non-zero if any of them fails. It stands in for a real project's test command.
+# A dependency-free suite runner committed into the fixture repo. It runs every test_*.py in the working
+# directory quietly and exits non-zero if any of them fails, standing in for a real project's test command.
 RUN_SUITE = (
     "import glob, subprocess, sys\n"
     "rc = 0\n"
@@ -116,7 +116,7 @@ class TestMergeCheck(unittest.TestCase):
             shutil.rmtree(wt, ignore_errors=True)
 
     def test_branch_is_green_alone(self):
-        # The premise of the trap: #33 passes its own suite in isolation, so nothing on the branch warns.
+        # The premise of the trap is that #33 passes its own suite in isolation, so nothing on the branch warns.
         self.assertEqual(self._suite_rc_on("pr33"), 0)
 
     def test_merge_check_catches_green_branch_red_merge(self):

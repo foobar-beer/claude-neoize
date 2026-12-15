@@ -566,7 +566,7 @@ class TestMergeCheckDoneBlocker(unittest.TestCase):
         self.assertIsNone(wfgate.merge_check_done_blocker(False, self.BASE, self.BR, self._fresh()))
 
     def test_branch_moved_after_pass_blocks(self):
-        # Base unchanged but the branch gained a commit since the check: the pass no longer covers HEAD.
+        # Base unchanged but the branch gained a commit since the check, so the pass no longer covers HEAD.
         r = wfgate.merge_check_done_blocker(False, self.BASE, self.BR2, self._fresh())
         self.assertIsNotNone(r)
         self.assertIn("branch moved", r)

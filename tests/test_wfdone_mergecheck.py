@@ -100,7 +100,7 @@ class TestDoneMergeCheckEnforcement(unittest.TestCase):
         self.assertEqual(self.transitions, [])
 
     def test_refuses_when_the_branch_moved_after_the_pass(self):
-        # Base unchanged, but a commit landed on the branch after the check: the branch sha no longer matches.
+        # Base unchanged, but a commit landed on the branch after the check, so the branch sha no longer matches.
         code, text = self._run(self._args(self.CODE_DIFF, latest_mc=self._pass_row(),
                                           current_base=HEAD, current_branch=BR2))
         self.assertEqual(code, 1)

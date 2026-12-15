@@ -169,7 +169,7 @@ there. It fails on a merge conflict or a RED merged tree. It also warns when the
 `wf merge-check --task T --test-cmd 'python3 -m unittest discover -s tests'`.
 
 That recorded pass is what makes the gate an enforcement, not a reminder. A pass is bound to the two commits
-it was taken at: the `origin/main` HEAD it merged against and the branch HEAD it tested. `wf done` reads the
+it was taken at, the `origin/main` HEAD it merged against and the branch HEAD it tested. `wf done` reads the
 latest merge-check for the task and refuses a non-empty-diff task unless both commits still stand. A pass
 recorded against an `origin/main` that has since moved is stale, so main moving under a finished branch forces
 a re-check. A pass whose branch has since gained a commit is stale too, so merge-checking a clean branch then

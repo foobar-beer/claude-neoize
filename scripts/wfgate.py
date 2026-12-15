@@ -86,8 +86,8 @@ def is_bigger_task(diff_text, high_risk=False, threshold=DEFAULT_BIGGER_TASK_LIN
 def stale_base_note(base_is_ancestor):
     """A warning when the branch does not already contain current origin/main (its base is behind), or None.
 
-    base_is_ancestor is the result of `git merge-base --is-ancestor <base> <branch>`: True when the branch
-    holds every commit on the base. A stale base is not a hard block on its own here, since the merge-result
+    base_is_ancestor is the result of `git merge-base --is-ancestor <base> <branch>`, which is True when the
+    branch holds every commit on the base. A stale base is not a hard block on its own here, since the merge-result
     run below is the real catch, but it is exactly the shape that produced the #32 + #33 break, so it is
     surfaced loudly with the fix. Pure."""
     if base_is_ancestor:
@@ -131,7 +131,7 @@ def merge_check_done_blocker(diff_is_empty, current_base_sha, current_branch_sha
     opt-in a lead has to remember. The CLI resolves the inputs (cheap git reads for the two current shas, the
     latest recorded row for latest_merge_check) and records any waiver; this only decides.
 
-    A pass is bound to BOTH commits it was taken at: the origin/main HEAD it merged against (baseSha) and the
+    A pass is bound to BOTH commits it was taken at, the origin/main HEAD it merged against (baseSha) and the
     branch HEAD it tested (branchSha). Either one moving makes the pass stale, so the gate cannot be fooled by
     merge-checking a clean branch then pushing a breaking commit while origin/main stands still.
 
