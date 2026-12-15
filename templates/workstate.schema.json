@@ -71,7 +71,7 @@
         "product": { "type": "string" },
         "taskId": { "type": "string" },
         "criterionId": { "type": "string", "description": "The AcceptanceCriterion this satisfies, if targeted." },
-        "kind": { "type": "string", "enum": ["command", "artifact", "diff", "test", "manual"] },
+        "kind": { "type": "string", "enum": ["command", "artifact", "diff", "test", "manual", "review", "screenshot"], "description": "What the evidence is. review is a recorded review result and screenshot is a captured image, so neither is filed under the generic manual or artifact kind. The others are a command plus its exit status, a produced artifact, a diff sha, a test result or a manual note." },
         "ref": { "type": "string", "description": "The evidence itself: a command plus its exit status, an artifact path, a diff sha, a test result." },
         "producedBy": { "type": "string" },
         "at": { "type": "string" }
@@ -112,6 +112,7 @@
         "product": { "type": "string" },
         "taskId": { "type": "string" },
         "streamId": { "type": "string" },
+        "criterionId": { "type": "string", "description": "An AcceptanceCriterion this escalation is about, if it is parked on a specific criterion. While the escalation is open the criterion counts as awaiting-owner on the dashboard; resolving the escalation clears that, so the state is always derived from the escalation rather than held as a separate flag." },
         "reason": { "type": "string" },
         "raisedBy": { "type": "string" },
         "resolved": { "type": "boolean" },

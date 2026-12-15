@@ -47,6 +47,29 @@ class TestGroups(unittest.TestCase):
         self.assertNotIn(", and ", text, "comma before and in help prose")
 
 
+class TestParserChoices(unittest.TestCase):
+    """The CLI's accepted values are read from the schema, so wf evidence and wf escalate expose the new
+    kinds and the awaiting-owner option without a second hardcoded list to drift."""
+    def _choices(self, name, dest):
+        _, sub = wf.build_parser()
+        for action in sub.choices[name]._actions:
+            if action.dest == dest:
+                return action.choices
+        return None
+
+    def test_evidence_kind_offers_review_and_screenshot(self):
+        kinds = self._choices("evidence", "kind")
+        self.assertIn("review", kinds)
+        self.assertIn("screenshot", kinds)
+        for old in ("command", "artifact", "diff", "test", "manual"):
+            self.assertIn(old, kinds, old)
+
+    def test_escalate_has_criterion_option(self):
+        _, sub = wf.build_parser()
+        dests = {a.dest for a in sub.choices["escalate"]._actions}
+        self.assertIn("criterion", dests)
+
+
 class TestHelpCommand(unittest.TestCase):
     def test_help_prints_overview(self):
         code, out, _ = _run(["help"])

@@ -265,7 +265,8 @@ class TestReviewPersistsFromWorktree(_ResolveBase):
     def _review(self):
         args = types.SimpleNamespace(
             task="cff-task", reviewer="grok", verdict="inconclusive",
-            findings="[public diff base..HEAD] external review", implementer=None, id=None)
+            findings="[public diff base..HEAD] external review", implementer=None, id=None,
+            criterion=None)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = wf.cmd_review(args)

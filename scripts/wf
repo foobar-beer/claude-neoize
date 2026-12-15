@@ -131,10 +131,21 @@ def _fetch_reviews(task_id):
     return nl.rows(out) if ok else []
 
 
+def _fetch_criterion(cid):
+    ok, out = nl.cypher(
+        "MATCH (c:AcceptanceCriterion {product:$product, id:$id}) "
+        "RETURN c.id AS id, c.taskId AS taskId, c.kind AS kind", {"id": cid})
+    if not ok:
+        return None
+    rs = nl.rows(out)
+    return rs[0] if rs else None
+
+
 def _fetch_escalations(task_id):
     ok, out = nl.cypher(
         "MATCH (e:Escalation {product:$product}) WHERE e.taskId = $id "
-        "RETURN e.id AS id, e.taskId AS taskId, coalesce(toString(e.resolved),'false') AS resolved, "
+        "RETURN e.id AS id, e.taskId AS taskId, coalesce(e.criterionId,'') AS criterionId, "
+        "coalesce(toString(e.resolved),'false') AS resolved, "
         "coalesce(e.resolvedBy,'') AS resolvedBy, e.reason AS reason", {"id": task_id})
     return nl.rows(out) if ok else []
 
@@ -382,6 +393,18 @@ def _approver():
 def cmd_escalate(args):
     if not _require_container():
         return 1
+    # A criterion-level escalation is how a criterion is marked awaiting-owner, so it must name a real
+    # criterion that belongs to the given task. Without --task there is nothing to anchor it to. A
+    # criterion from another task would park the wrong board, so both are refused up front.
+    if args.criterion:
+        if not args.task:
+            return _die("--criterion needs --task so the awaiting-owner criterion is anchored to its task")
+        crit = _fetch_criterion(args.criterion)
+        if not crit:
+            return _die(f"no AcceptanceCriterion '{args.criterion}'")
+        if crit.get("taskId") != args.task:
+            return _die(f"criterion '{args.criterion}' belongs to task '{crit.get('taskId')}', "
+                        f"not '{args.task}'")
     eid = args.id or _uid("esc")
     raised = args.by or os.environ.get("NEOIZE_ROLE") or "agent"
     props = {"reason": args.reason, "raisedBy": raised, "resolved": False, "at": _now()}
@@ -389,12 +412,17 @@ def cmd_escalate(args):
         props["taskId"] = args.task
     if args.stream:
         props["streamId"] = args.stream
+    if args.criterion:
+        props["criterionId"] = args.criterion
     ok, out = _merge_node("Escalation", eid, props)
     if not _ok(ok, out):
         return 1
     if args.task and _node_exists("Task", args.task):
         _merge_rel("Escalation", eid, "OF_TASK", "Task", args.task)
-    print(f"escalation '{eid}' raised by {raised}: {args.reason}")
+    if args.criterion:
+        _merge_rel("Escalation", eid, "OF_CRITERION", "AcceptanceCriterion", args.criterion)
+    tgt = f" (awaiting-owner on criterion '{args.criterion}')" if args.criterion else ""
+    print(f"escalation '{eid}' raised by {raised}{tgt}: {args.reason}")
     print(f"  {_approver()} resolves it with: wf resolve-escalation {eid} --by {_approver()}")
     return 0
 
@@ -626,12 +654,30 @@ def cmd_pack(args):
         by = f" by {e['producedBy']}" if e.get("producedBy") else ""
         print(f"{indent}evidence ({e.get('kind')}){by}: {e.get('ref')}")
 
+    # A criterion named by an open escalation is parked on the human owner, not on work, so it is marked
+    # awaiting-owner and the escalation reason is shown with it. The state is derived from the escalation,
+    # so resolving the escalation clears the mark here with no separate flag to update.
+    escalations = _fetch_escalations(args.task)
+    awaiting = wfgate.awaiting_owner_criteria(escalations)
+    esc_by_criterion = {}
+    for e in escalations:
+        cid = e.get("criterionId")
+        if cid and cid in awaiting:
+            esc_by_criterion.setdefault(cid, []).append(e)
+
     print(f"\n  acceptance criteria ({len(criteria)}):")
     for c in criteria:
         evs = by_criterion.get(c["id"], [])
         by_review = c.get("kind") == "review" and not evs and _review_satisfied(c)
-        mark = "OK " if (evs or by_review) else "   "
+        if c["id"] in awaiting:
+            mark = "WAIT"
+        elif evs or by_review:
+            mark = "OK  "
+        else:
+            mark = "    "
         print(f"    [{mark}] {c['id']} ({c.get('kind')}): {c.get('text')}")
+        for e in esc_by_criterion.get(c["id"], []):
+            print(f"        awaiting owner (escalation {e.get('id')}): {e.get('reason')}")
         for e in evs:
             _print_evidence(e, "        ")
         if by_review:
@@ -761,11 +807,18 @@ def cmd_status(args):
         else:
             print("  (no tasks yet)")
     ok, out = nl.cypher("MATCH (e:Escalation) WHERE e.product IN $products AND coalesce(e.resolved,false)=false "
-                        "RETURN count(*) AS n")
+                        "RETURN coalesce(e.taskId,'') AS taskId, coalesce(e.criterionId,'') AS criterionId")
     if _ok(ok, out):
-        n = nl.scalar(out)
-        if n and n != "0":
-            print(f"  open escalations: {n}")
+        open_esc = nl.rows(out)
+        if open_esc:
+            print(f"  open escalations: {len(open_esc)}")
+            # An open escalation is a request waiting on the human owner, so the tasks and criteria it
+            # names are parked on a human rather than on work still to do. This line is what makes the
+            # dashboard honest about that split.
+            line = wfgate.format_awaiting_owner(
+                [e.get("taskId") for e in open_esc], [e.get("criterionId") for e in open_esc])
+            if line:
+                print(f"  {line}")
     findings = _gather_drift()
     if findings:
         highs = sum(1 for f in findings if f.get("severity") == "high")
@@ -873,6 +926,7 @@ _REL_DERIVATIONS = [
     "MATCH (d:Deferral),(t:Task) WHERE d.product=$product AND t.product=$product AND d.taskId=t.id MERGE (d)-[:OF]->(t)",
     "MATCH (t:Task),(b:Blocker) WHERE t.product=$product AND b.product=$product AND b.taskId=t.id MERGE (t)-[:BLOCKED_BY]->(b)",
     "MATCH (e:Escalation),(t:Task) WHERE e.product=$product AND t.product=$product AND e.taskId=t.id MERGE (e)-[:OF_TASK]->(t)",
+    "MATCH (e:Escalation),(c:AcceptanceCriterion) WHERE e.product=$product AND c.product=$product AND e.criterionId=c.id MERGE (e)-[:OF_CRITERION]->(c)",
 ]
 
 
@@ -1089,14 +1143,16 @@ def build_parser():
     c = sub.add_parser("criterion", help="add an acceptance criterion to a task")
     c.add_argument("--task", required=True)
     c.add_argument("--text", required=True)
-    c.add_argument("--kind", required=True, choices=["test", "artifact", "review", "manual"])
+    c.add_argument("--kind", required=True, choices=wfschema.enum_for("AcceptanceCriterion", "kind"))
     c.add_argument("--id")
     c.set_defaults(func=cmd_criterion)
 
     e = sub.add_parser("evidence", help="record evidence, optionally satisfying a criterion")
     e.add_argument("--task", required=True)
     e.add_argument("--criterion")
-    e.add_argument("--kind", required=True, choices=["command", "artifact", "diff", "test", "manual"])
+    e.add_argument("--kind", required=True, choices=wfschema.enum_for("Evidence", "kind"),
+                   help="command+exit, produced artifact, diff sha, test result, a manual note, a review "
+                        "result or a screenshot")
     e.add_argument("--ref", required=True, help="command+exit, artifact path, diff sha, test result")
     e.add_argument("--by")
     e.add_argument("--id")
@@ -1152,6 +1208,10 @@ def build_parser():
     es.add_argument("--reason", required=True)
     es.add_argument("--task")
     es.add_argument("--stream")
+    es.add_argument("--criterion", help="the AcceptanceCriterion this is parked on, if any. It marks that "
+                    "criterion awaiting-owner on the dashboard until the escalation is resolved, so a "
+                    "criterion waiting on a human reads apart from one waiting on work. It needs --task "
+                    "and the criterion must belong to it.")
     es.add_argument("--by")
     es.add_argument("--id")
     es.set_defaults(func=cmd_escalate)

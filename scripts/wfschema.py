@@ -37,6 +37,15 @@ def labels():
     return list(_DEFS.keys())
 
 
+def enum_for(label, field):
+    """The closed set of values a property may take, read from the schema. The CLI uses this for its
+    argparse choices so a command's accepted values cannot drift from what validate() enforces: the enum
+    lives in one place. Returns an empty list when the label or field has no enum."""
+    spec = _DEFS.get(label) or {}
+    pspec = spec.get("properties", {}).get(field, {})
+    return list(pspec.get("enum", []))
+
+
 def validate(label, obj):
     """Problems with ONE work-state object of the given label, as a list of strings (empty = clean).
     Checks required-field presence and closed-enum membership, read from the schema. Extra fields are

@@ -114,6 +114,44 @@ def is_external_reviewer(reviewer):
     return not is_claude_family(reviewer)
 
 
+def _truthy(v):
+    """Whether a value read back from the graph means true. cypher-shell returns booleans stringified, so
+    'true', '1' and 'yes' all count. Pure."""
+    return str(v).strip().lower() in ("true", "1", "yes")
+
+
+def awaiting_owner_criteria(escalations):
+    """The acceptance-criterion ids currently parked on the human owner: those named by an OPEN
+    (unresolved) Escalation. Derived from the escalation, so resolving it clears the state and there is no
+    separate flag to fall out of sync. Pure."""
+    return {e.get("criterionId") for e in (escalations or [])
+            if e.get("criterionId") and not _truthy(e.get("resolved"))}
+
+
+def awaiting_owner_tasks(escalations):
+    """The task ids parked on the human owner: those with an OPEN Escalation, whether or not it names a
+    specific criterion. This is what lets the dashboard tell parked-on-a-human apart from parked-on-work.
+    Pure."""
+    return {e.get("taskId") for e in (escalations or [])
+            if e.get("taskId") and not _truthy(e.get("resolved"))}
+
+
+def format_awaiting_owner(task_ids, criterion_ids):
+    """One dashboard line naming what is parked on the human owner (an open escalation to them), so the
+    board separates parked-on-a-human from parked-on-work. Pure. Returns an empty string when nothing is
+    parked, so the caller prints the line only when it has something to say."""
+    tasks = sorted({t for t in (task_ids or []) if t})
+    crits = sorted({c for c in (criterion_ids or []) if c})
+    if not tasks and not crits:
+        return ""
+    noun = "task" if len(tasks) == 1 else "tasks"
+    line = f"awaiting owner: {len(tasks)} {noun} parked on the human owner"
+    if crits:
+        cnoun = "criterion" if len(crits) == 1 else "criteria"
+        line += f" ({len(crits)} {cnoun} named)"
+    return line
+
+
 def _latest_by_reviewer(reviews):
     """The most recent Review from each reviewer, keyed by reviewer name. 'at' is an ISO timestamp from
     one producer; a review with no parsable 'at' sorts oldest, so a dated review always supersedes an
@@ -325,9 +363,6 @@ def drift_findings(tasks, escalations, reviews, approver="owner",
     are left to a live hook rather than guessed here. Session duration is in that set too: a Session
     node is stamped at its first compaction and never closed, so its age is not a usable session length
     and is deliberately not reported here. Reporting a blind spot beats a false clean."""
-    def _truthy(v):
-        return str(v).strip().lower() in ("true", "1", "yes")
-
     findings = []
     # BLOCKED is included: a task that was worked and stalled with no criteria is as incomplete as one
     # in progress. A task not yet started is excluded, since it may still gain its criteria before work.
