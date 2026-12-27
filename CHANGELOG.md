@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.17.1
+
+- The hooks and `wf` ask the graph over HTTP, so a query takes milliseconds. Each one used to start a JVM, which could take longer than a hook is allowed on a busy machine. `cypher-shell` stays as the fallback.
+- The operation reminder reports a slow graph as slow. It used to say the graph was not reachable.
+- The health check in the compose template no longer starts a JVM every 10 seconds, which used most of a CPU core on an idle graph. An existing graph keeps its old check until you copy the new `test:` line into your `docker-compose.neo4j.yml` and run `docker compose up -d`.
+
 ## 0.17.0
 
 - Resolve the product by walking up to the nearest `.neoize`, so `wf` works from any subdirectory of a multi-repo workspace.
