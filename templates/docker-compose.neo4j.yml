@@ -33,7 +33,9 @@ services:
       # so under the project it is `neoize-global_data`, distinct from a legacy `neoize_neoize_data`.
       - data:/data
     healthcheck:
-      test: ["CMD-SHELL", "cypher-shell -u neo4j -p neoize-local 'RETURN 1' || exit 1"]
+      # A real authenticated query over HTTP. Not cypher-shell: that starts a JVM on every probe, which
+      # cost most of a CPU core around the clock on an idle graph.
+      test: ["CMD-SHELL", "wget -qO- --auth-no-challenge --user=neo4j --password=neoize-local --header='Content-Type: application/json' --post-data='{\"statements\":[{\"statement\":\"RETURN 1\"}]}' http://localhost:7474/db/neo4j/tx/commit | grep -q '\"errors\":\\[\\]' || exit 1"]
       interval: 10s
       timeout: 10s
       retries: 10
