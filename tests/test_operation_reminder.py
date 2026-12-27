@@ -84,7 +84,8 @@ class TestLessonsFor(unittest.TestCase):
         self.assertEqual(self.run_with(port=(1, ""), shell=(0, 'l.title\n"A lesson"\n')), (["A lesson"], None))
 
     def test_a_query_error_is_not_read_as_zero_lessons(self):
-        FakeNeo4j.reply = {"results": [], "errors": [{"code": "Neo.ClientError.Security.Unauthorized"}]}
+        # Neo4j can send an empty or partial result beside the error, so the error has to win.
+        FakeNeo4j.reply = {"results": [{"data": []}], "errors": [{"code": "Neo.ClientError.Statement.SyntaxError"}]}
         self.assertEqual(self.run_with(port=(0, self.address)), (None, hook.DOWN))
 
     def test_a_slow_graph_is_reported_slow_not_down(self):
@@ -92,6 +93,7 @@ class TestLessonsFor(unittest.TestCase):
         slow_shell = subprocess.TimeoutExpired("cypher-shell", 8)
         with mock.patch.object(hook, "HTTP_TIMEOUT", 0.2):
             self.assertEqual(self.run_with(port=(0, self.address), shell=slow_shell), (None, hook.SLOW))
+            self.assertEqual(self.run_with(port=(0, self.address), shell=(1, "")), (None, hook.SLOW))
         self.assertEqual(self.run_with(port=(1, ""), shell=slow_shell), (None, hook.SLOW))
 
     def test_a_missing_container_is_down(self):
