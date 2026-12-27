@@ -26,12 +26,10 @@ CLAUDE_PLUGIN_OPTION_NEO4J_CONTAINER / _USER / _PASSWORD. For a direct (non-plug
 NEOIZE_NEO4J_* environment variable is honoured instead, then the local docker-compose default. The
 password is a loopback throwaway, never read from an ambient credential the user did not configure.
 """
-import base64
 import json
 import os
 import subprocess
 import sys
-import urllib.request
 
 # Resolve the product through the ONE shared resolver (neoizelib), so the hook, wf, the CLI and the MCP
 # server never disagree about which product a session is in. A disagreement would make this reminder pull
@@ -185,33 +183,12 @@ DOWN = "down"
 SLOW = "slow"
 
 
-def _http_address(container):
-    """host:port the container publishes Neo4j's HTTP port on, or None. Asked of docker because a
-    project-mode server publishes on its own port. A wildcard bind is reached over loopback."""
-    out = subprocess.run(["docker", "port", container, "7474/tcp"],
-                         capture_output=True, text=True, timeout=PORT_TIMEOUT)
-    if out.returncode != 0 or not out.stdout.strip():
-        return None
-    host, _, port = out.stdout.splitlines()[0].strip().rpartition(":")
-    return f"{'127.0.0.1' if host in ('', '0.0.0.0', '[::]') else host}:{port}"
-
-
-def _titles_http(address, operation):
+def _titles_http(container, operation):
     """The titles over Neo4j's HTTP endpoint. Milliseconds, where cypher-shell pays for a JVM start."""
-    body = json.dumps({"statements": [{
-        "statement": LESSONS_QUERY,
-        "parameters": {"op": operation, "products": _read_products()},
-    }]}).encode()
-    auth = base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
-    req = urllib.request.Request(f"http://{address}/db/neo4j/tx/commit", body,
-                                 {"Content-Type": "application/json", "Authorization": f"Basic {auth}"})
-    # No proxy: this is a loopback call and an http_proxy in the environment must not carry it away.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(req, timeout=HTTP_TIMEOUT) as resp:
-        data = json.load(resp)
-    if data["errors"]:
-        raise RuntimeError(data["errors"][0].get("code"))
-    return [row["row"][0] for row in data["results"][0]["data"]]
+    address = neoizelib.http_address(container, timeout=PORT_TIMEOUT)
+    params = {"op": operation, "products": _read_products()}
+    _, data = neoizelib.http_query(address, LESSONS_QUERY, params, USER, PASSWORD, HTTP_TIMEOUT)
+    return [row[0] for row in data]
 
 
 def _titles_shell(container, operation):
@@ -237,9 +214,8 @@ def lessons_for(operation):
     container = _container()
     slow = False
     try:
-        address = _http_address(container)
-        if address:
-            return _titles_http(address, operation), None
+        if neoizelib is not None:
+            return _titles_http(container, operation), None
     except Exception as exc:
         slow = _timed_out(exc)
     try:
@@ -250,8 +226,7 @@ def lessons_for(operation):
 
 
 def _timed_out(exc):
-    return isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)) \
-        or isinstance(getattr(exc, "reason", None), TimeoutError)
+    return isinstance(exc, (subprocess.TimeoutExpired, TimeoutError))
 
 
 def _emit(note):

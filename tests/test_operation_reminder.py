@@ -42,10 +42,12 @@ class FakeNeo4j(http.server.BaseHTTPRequestHandler):
 class TestLessonsFor(unittest.TestCase):
     def setUp(self):
         FakeNeo4j.delay, FakeNeo4j.seen = 0, None
-        FakeNeo4j.reply = {"results": [{"data": [{"row": ['Say "why", then act']}]}], "errors": []}
+        FakeNeo4j.reply = {"results": [{"columns": ["l.title"], "data": [{"row": ['Say "why", then act']}]}], "errors": []}
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeNeo4j)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.address = "127.0.0.1:%d" % self.server.server_port
+        hook.neoizelib._ADDRESSES.clear()
+        self.addCleanup(hook.neoizelib._ADDRESSES.clear)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
@@ -85,7 +87,7 @@ class TestLessonsFor(unittest.TestCase):
 
     def test_a_query_error_is_not_read_as_zero_lessons(self):
         # Neo4j can send an empty or partial result beside the error, so the error has to win.
-        FakeNeo4j.reply = {"results": [{"data": []}], "errors": [{"code": "Neo.ClientError.Statement.SyntaxError"}]}
+        FakeNeo4j.reply = {"results": [{"columns": ["l.title"], "data": []}], "errors": [{"code": "Neo.ClientError.Statement.SyntaxError"}]}
         self.assertEqual(self.run_with(port=(0, self.address)), (None, hook.DOWN))
 
     def test_a_slow_graph_is_reported_slow_not_down(self):
@@ -94,16 +96,15 @@ class TestLessonsFor(unittest.TestCase):
         with mock.patch.object(hook, "HTTP_TIMEOUT", 0.2):
             self.assertEqual(self.run_with(port=(0, self.address), shell=slow_shell), (None, hook.SLOW))
             self.assertEqual(self.run_with(port=(0, self.address), shell=(1, "")), (None, hook.SLOW))
+        hook.neoizelib._ADDRESSES.clear()
         self.assertEqual(self.run_with(port=(1, ""), shell=slow_shell), (None, hook.SLOW))
 
     def test_a_missing_container_is_down(self):
         self.assertEqual(self.run_with(), (None, hook.DOWN))
 
-    def test_a_wildcard_bind_is_reached_over_loopback(self):
-        for bind in ("0.0.0.0:7474", "[::]:7474"):
-            with mock.patch.object(hook.subprocess, "run",
-                                   return_value=subprocess.CompletedProcess([], 0, bind + "\n", "")):
-                self.assertEqual(hook._http_address("c"), "127.0.0.1:7474")
+    def test_a_broken_shared_library_still_reads_through_cypher_shell(self):
+        with mock.patch.object(hook, "neoizelib", None):
+            self.assertEqual(self.run_with(shell=(0, 'l.title\n"A lesson"\n')), (["A lesson"], None))
 
     def test_the_timeouts_fit_inside_the_hook_budget(self):
         with open(os.path.join(os.path.dirname(HOOK), "hooks.json"), encoding="utf-8") as fh:

@@ -3,15 +3,17 @@
 neoizelib - shared connection and product-scoping helpers for neoize tools.
 
 The lifecycle CLI (neoize), the MCP server (neoize-mcp) and the work-state CLI (wf) all reach the same
-local Neo4j the same way: `docker exec <container> cypher-shell`, with the product discriminant bound so
-one server holds many products without collision. This module is the single home of that plumbing, so a
+local Neo4j with the product discriminant bound, so one server holds many products without collision.
+cypher() here asks over Neo4j's HTTP endpoint and falls back to `docker exec <container> cypher-shell`. This module is the single home of that plumbing, so a
 new tool does not re-derive it. lessonschema.py plays the same role for the lesson taxonomy.
 
 Connection comes from the environment, with local defaults matching the shipped docker-compose:
   NEOIZE_NEO4J_CONTAINER (neoize-neo4j), NEOIZE_NEO4J_USER (neo4j), NEOIZE_NEO4J_PASSWORD (neoize-local)
   NEOIZE_PRODUCT overrides the resolved product; NEOIZE_HOME overrides the shared server location.
-No credential is ever logged or returned; it is handed straight to cypher-shell.
+No credential is ever logged or returned; it is handed straight to the server or to cypher-shell.
 """
+import base64
+import http.client
 import json
 import os
 import subprocess
@@ -181,18 +183,121 @@ def is_running(name=None):
     return name in out.stdout.split()
 
 
+class NotSent(Exception):
+    """The HTTP endpoint could not be reached, so the query never left this process. The one case where
+    running it again another way is safe, because many callers write."""
+
+
+class QueryError(Exception):
+    """The server answered and refused the query."""
+
+
+_ADDRESSES = {}
+
+
+def http_address(name, timeout=5):
+    """(host, port) the container publishes Neo4j's HTTP port on. Asked of docker because a project-mode
+    server publishes on its own port, and kept for the life of the process. Raises NotSent when there is
+    none. A wildcard bind is reached over loopback."""
+    if name not in _ADDRESSES:
+        try:
+            out = subprocess.run(["docker", "port", name, "7474/tcp"],
+                                 capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise NotSent(str(exc))
+        if out.returncode != 0 or not out.stdout.strip():
+            raise NotSent(f"{name} publishes no HTTP port")
+        host, _, port = out.stdout.splitlines()[0].strip().rpartition(":")
+        _ADDRESSES[name] = ("127.0.0.1" if host in ("", "0.0.0.0", "[::]") else host.strip("[]"), int(port))
+    return _ADDRESSES[name]
+
+
+def http_query(address, query, params, user, pw, timeout):
+    """Run one statement in its own transaction over HTTP, returning (columns, rows). Milliseconds, where
+    cypher-shell starts a JVM for every query. Raises NotSent, QueryError or TimeoutError. After a
+    TimeoutError the statement may still have run, so it must never be sent again. http.client is used on
+    its own because it ignores the proxy environment, and a loopback call must not leave through a proxy."""
+    conn = http.client.HTTPConnection(*address, timeout=timeout)
+    try:
+        try:
+            conn.connect()
+        except OSError as exc:
+            raise NotSent(str(exc))
+        auth = base64.b64encode(f"{user}:{pw}".encode()).decode()
+        body = json.dumps({"statements": [{"statement": query, "parameters": params}]}).encode()
+        try:
+            conn.request("POST", "/db/neo4j/tx/commit", body,
+                         {"Content-Type": "application/json", "Authorization": f"Basic {auth}"})
+            resp = conn.getresponse()
+            raw = resp.read()
+        except TimeoutError:
+            raise
+        except (OSError, http.client.HTTPException) as exc:
+            raise QueryError(f"connection lost: {exc}")
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            raise QueryError(f"HTTP {resp.status} from Neo4j")
+        if data.get("errors"):
+            err = data["errors"][0]
+            raise QueryError(f"{err.get('code')}: {err.get('message')}")
+        if resp.status >= 300 or not data.get("results"):
+            raise QueryError(f"HTTP {resp.status} from Neo4j")
+        result = data["results"][0]
+        return result["columns"], [row["row"] for row in result["data"]]
+    finally:
+        conn.close()
+
+
+def _plain_value(v):
+    """One value as cypher-shell --format plain prints it, except that a float past 1e16 reads 1e+30 and
+    not 1.0E30."""
+    if v is None:
+        return "NULL"
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, str):
+        return '"' + v.replace('"', '\\"') + '"'
+    if isinstance(v, list):
+        return "[" + ", ".join(_plain_value(x) for x in v) + "]"
+    if isinstance(v, dict):
+        return "{" + ", ".join(f"{k}: {_plain_value(x)}" for k, x in v.items()) + "}"
+    return repr(v)
+
+
+def _plain_text(columns, data):
+    """A result in the text form rows() reads, so a caller cannot tell which way the query went. Like
+    cypher-shell, no rows prints nothing at all."""
+    if not data:
+        return ""
+    return "\n".join([", ".join(columns)] + [", ".join(_plain_value(v) for v in row) for row in data])
+
+
 def cypher(query, params=None, timeout=30, use_container=None):
-    """Run one query through the container's cypher-shell, returning (ok, text). product and products are
-    bound on every call, so a query scopes with {product:$product} or `WHERE n.product IN $products`. A
-    caller may override either or add params. use_container forces a specific container (shared ops use the
-    global one). The password is passed to cypher-shell and never returned."""
+    """Run one query, returning (ok, text) with text as cypher-shell --format plain prints it. product and
+    products are bound on every call, so a query scopes with {product:$product} or
+    `WHERE n.product IN $products`. A caller may override either or add params. use_container forces a
+    specific container (shared ops use the global one). The password is never returned.
+
+    HTTP first. cypher-shell runs only when the query was never sent, so a write cannot run twice."""
     user, pw = creds()
     cname = use_container or container()
-    cmd = ["docker", "exec", "-i", cname, "cypher-shell", "-u", user, "-p", pw, "--format", "plain"]
     merged = {"product": product(), "products": read_products()}
     if params:
         merged.update(params)
-    for k, v in merged.items():
+    try:
+        return True, _plain_text(*http_query(http_address(cname), query, merged, user, pw, timeout))
+    except NotSent:
+        return _cypher_shell(query, merged, timeout, cname, user, pw)
+    except TimeoutError:
+        return False, f"query timed out after {timeout}s."
+    except QueryError as exc:
+        return False, str(exc)
+
+
+def _cypher_shell(query, params, timeout, cname, user, pw):
+    cmd = ["docker", "exec", "-i", cname, "cypher-shell", "-u", user, "-p", pw, "--format", "plain"]
+    for k, v in params.items():
         # cypher-shell parameter form: "name => <cypher literal>". A JSON-encoded scalar or list is a valid
         # literal (a string becomes quoted, a number stays bare), which is exactly what is wanted.
         cmd += ["--param", f"{k} => {json.dumps(v, ensure_ascii=False)}"]
