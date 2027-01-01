@@ -53,7 +53,7 @@ your work with Claude, independent of any one codebase: how you run git, how a P
 discipline, the voice your writing uses. It lives in the global server, so in **global mode** a session
 **reads the union** of `shared` and its own product, with universal wisdom always in view and a project's
 own lessons complementing it. A session **writes** to a single product; a lesson that turns out to be
-universal is promoted up to `shared` with `/neoize:promote`, where every other project then reads it.
+universal is promoted up to `shared` with `/neoize:neoize-promote`, where every other project then reads it.
 Structure and symbols are never shared, because they are one codebase's own.
 
 Because the discriminant is in the data, you choose at setup how the server is run. It is only a
@@ -107,8 +107,8 @@ mode it is the configured `neoize-neo4j`.
 In the project you want a graph for:
 
 ```
-/neoize:init       # brings up the graph, scaffolds .neoize/, proposes a structural schema
-/neoize:migrate    # moves your existing CLAUDE.md / docs / notes into lessons
+/neoize:neoize-init       # brings up the graph, scaffolds .neoize/, proposes a structural schema
+/neoize:neoize-migrate    # moves your existing CLAUDE.md / docs / notes into lessons
 ```
 
 `init` sets up `.neoize/` in your repo (you version-control it), has you confirm the product id and the
@@ -254,14 +254,14 @@ throwaway, not a secret.
 
 ## Keeping it fresh
 
-Run `/neoize:refresh` after changing the code's structure, after editing lessons, or when a fix makes a
+Run `/neoize:neoize-refresh` after changing the code's structure, after editing lessons, or when a fix makes a
 lesson stale. It rebuilds the structural projection, reloads the lessons (a structural reload drops the
 lesson-to-structure anchors, so a lesson reload always follows it), and helps you reconcile lessons that
 describe now-fixed behaviour. A fixed bug leaves its description behind, and a note stating a fixed
 mechanism in the present tense goes false while nothing errors, so reconciling on a close is part of the
 loop, not an afterthought.
 
-Run `/neoize:wrap` at the end of a session. It decides what the session learned and routes each fact to
+Run `/neoize:neoize-wrap` at the end of a session. It decides what the session learned and routes each fact to
 its one home: everything the graph holds is a lesson, placed by its space (shared or project, its reach)
 and its `scope` (`situational`, retrieved on demand through its anchor, or `always`, in view every
 session). An always-applies rule is a `scope: always` lesson that `neoize apply` materialises into a
