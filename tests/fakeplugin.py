@@ -8,7 +8,6 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PASSWORD = "secret-pass-4711"
-TASK_LAYER = ("wf", "wfgate.py", "wfschema.py")
 
 DOCKER = """#!/bin/sh
 case "$1" in
@@ -21,9 +20,9 @@ esac
 """
 
 
-def copy_plugin(dest, version=None, without=()):
+def copy_plugin(dest, version=None):
     """An installed copy of the plugin, as in the plugin cache."""
-    shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns(".git", "assets", "tests", "__pycache__", *without))
+    shutil.copytree(ROOT, dest, ignore=shutil.ignore_patterns(".git", "assets", "tests", "__pycache__"))
     if version:
         path = os.path.join(dest, ".claude-plugin", "plugin.json")
         with open(path, encoding="utf-8") as fh:

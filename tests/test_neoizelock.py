@@ -16,7 +16,7 @@ import neoizelock  # noqa: E402
 
 class FakeGraph:
     """A minimal stand-in for cypher-shell that honours the uniqueness constraint on ApplyLock.scope and
-    a controllable server clock. cypher(query, params) -> (ok, text), matching neoizelib.cypher."""
+    a controllable server clock. cypher(query, params) -> (ok, text), the contract neoizelock asks for."""
 
     def __init__(self, now=1_000_000):
         self.locks = {}          # scope -> {"token", "acquiredAt"}

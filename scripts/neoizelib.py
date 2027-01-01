@@ -2,10 +2,11 @@
 """
 neoizelib - shared connection and product-scoping helpers for neoize tools.
 
-The lifecycle CLI (neoize), its `api` command for other plugins (neoizeapi), the MCP server (neoize-mcp) and
-the work-state CLI (wf) all reach the same local Neo4j with the product discriminant bound, so one server holds many products without collision.
-cypher() here asks over Neo4j's HTTP endpoint and falls back to `docker exec <container> cypher-shell`. This module is the single home of that plumbing, so a
-new tool does not re-derive it. lessonschema.py plays the same role for the lesson taxonomy.
+The lifecycle CLI (neoize), its `api` command for other plugins (neoizeapi) and the MCP server (neoize-mcp)
+all reach the same local Neo4j with the product discriminant bound, so one server holds many products
+without collision. query_rows() here asks over Neo4j's HTTP endpoint and falls back to `docker exec
+<container> cypher-shell`. This module is the single home of that plumbing, so a new tool does not re-derive it.
+lessonschema.py plays the same role for the lesson taxonomy.
 
 Connection comes from the environment, with local defaults matching the shipped docker-compose:
   NEOIZE_NEO4J_CONTAINER (neoize-neo4j), NEOIZE_NEO4J_USER (neo4j), NEOIZE_NEO4J_PASSWORD (neoize-local)
@@ -162,8 +163,8 @@ def container():
 
 
 def global_container():
-    """The one global server. Work-state and the shared layer always live here, never in a project-mode
-    container, so a cross-project release view is possible."""
+    """The one global server, where the shared layer always lives. `neoize api` offers it to a plugin that
+    keeps its records in one place for every project."""
     return os.environ.get("NEOIZE_NEO4J_CONTAINER") or "neoize-neo4j"
 
 
@@ -191,10 +192,6 @@ def why_not_running(name=None, timeout=None):
     if out.returncode != 0:
         return f"docker does not answer: {out.stderr.strip()}"
     return f"Neo4j container '{name}' is not running. Start it with: neoize up"
-
-
-def is_running(name=None):
-    return why_not_running(name) is None
 
 
 def write_atomic(path, text):
@@ -280,30 +277,6 @@ def http_query(address, query, params, user, pw, timeout):
         conn.close()
 
 
-def _plain_value(v):
-    """One value as cypher-shell --format plain prints it, except that a float past 1e16 reads 1e+30 and
-    not 1.0E30."""
-    if v is None:
-        return "NULL"
-    if isinstance(v, bool):
-        return "TRUE" if v else "FALSE"
-    if isinstance(v, str):
-        return '"' + v.replace('"', '\\"') + '"'
-    if isinstance(v, list):
-        return "[" + ", ".join(_plain_value(x) for x in v) + "]"
-    if isinstance(v, dict):
-        return "{" + ", ".join(f"{k}: {_plain_value(x)}" for k, x in v.items()) + "}"
-    return repr(v)
-
-
-def _plain_text(columns, data):
-    """A result in the text form rows() reads, so a caller cannot tell which way the query went. Like
-    cypher-shell, no rows prints nothing at all."""
-    if not data:
-        return ""
-    return "\n".join([", ".join(columns)] + [", ".join(_plain_value(v) for v in row) for row in data])
-
-
 def _bind(params):
     """The caller's params with product and products added, unless the caller set them."""
     params = dict(params or {})
@@ -314,31 +287,14 @@ def _bind(params):
     return params
 
 
-def cypher(query, params=None, timeout=30, use_container=None):
-    """Run one query, returning (ok, text) with text as cypher-shell --format plain prints it. product and
-    products are bound on every call, so a query scopes with {product:$product} or
-    `WHERE n.product IN $products`. A caller may override either or add params. use_container forces a
-    specific container (shared ops use the global one). The password is never returned.
+def query_rows(query, params=None, timeout=30, use_container=None):
+    """Run one query and return its rows as dicts with typed values: a number is a number, true is True,
+    null is None and a list or a map keeps its shape. product and products are bound on every call, so a
+    query scopes with {product:$product} or `WHERE n.product IN $products`. A caller may override either or
+    add params. use_container names the container to ask. Raises QueryError when the query failed,
+    OutcomeUnknown or TimeoutError when it may have run. timeout covers the fallback too.
 
     HTTP first. cypher-shell runs only when the query was never sent, so a write cannot run twice."""
-    user, pw = creds()
-    cname = use_container or container()
-    merged = _bind(params)
-    try:
-        try:
-            return True, _plain_text(*http_query(http_address(cname), query, merged, user, pw, timeout))
-        except NotSent:
-            return True, _cypher_shell(query, merged, timeout, cname, user, pw)
-    except TimeoutError:
-        return False, f"query timed out after {timeout}s."
-    except QueryError as exc:
-        return False, str(exc)
-
-
-def query_rows(query, params=None, timeout=30, use_container=None):
-    """Run one query the way cypher() does and return its rows as dicts with typed values: a number is a
-    number, true is True, null is None and a list or a map keeps its shape. Raises QueryError when the query
-    failed, OutcomeUnknown or TimeoutError when it may have run. timeout covers the fallback too."""
     deadline = time.monotonic() + timeout
     user, pw = creds()
     cname = use_container or container()
@@ -524,10 +480,8 @@ def rows(text):
     each later record is one row. _plain_records reverses cypher-shell's quoting so a value holding
     quotes, backslashes and commas round-trips intact. Empty output is no rows.
 
-    A row whose field count does not match the header is a parse failure, not a row to skip. Returning
-    partial data here once let the DONE gate pass a task while one acceptance criterion, dropped in
-    parsing, was invisible to it. So this raises rather than drop a row: the gate and every other
-    reader fail closed instead of silently losing a record."""
+    A row whose field count does not match the header is a parse failure, not a row to skip. A dropped row
+    once hid a record from a check that passed because of it. So this raises rather than drop a row."""
     text = (text or "").strip()
     if not text:
         return []
@@ -544,11 +498,3 @@ def rows(text):
             )
         out.append(dict(zip(header, r)))
     return out
-
-
-def scalar(text):
-    """The first value of the first row, or None. For a single-value query such as RETURN count(*) AS n."""
-    rs = rows(text)
-    if not rs:
-        return None
-    return next(iter(rs[0].values()), None)

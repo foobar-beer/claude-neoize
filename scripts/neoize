@@ -77,7 +77,7 @@ SHARED = "shared"
 def _project_dir():
     # ONE resolver, neoizelib.project_dir: it walks up from the cwd (then CLAUDE_PROJECT_DIR) to the
     # nearest ancestor .neoize/project.json and skips the server home. The CLI calls it rather than
-    # keeping its own copy so the CLI, the MCP server, wf and the hook can never drift apart.
+    # keeping its own copy so the CLI, the MCP server and the hook can never drift apart.
     return neoizelib.project_dir()
 
 
@@ -329,9 +329,9 @@ def cmd_load_lessons(args):
 
 def cmd_load_graph(args):
     """Load a project collector's .cypher into the graph, resetting ONLY the structural projection.
-    The knowledge layer (Lesson, Topic, Operation), the symbol layer (Symbol, File) and the work-state
-    layer (Stream, Task and the rest, see taskrecords) are preserved, because they are authored,
-    expensive to rebuild or own their own lifecycle; the work-state is also snapshotted first as a
+    The knowledge layer (Lesson, Topic, Operation), the symbol layer (Symbol, File) and the task
+    records another plugin keeps here (see taskrecords) are preserved, because they are authored,
+    expensive to rebuild or own their own lifecycle; the task records are also snapshotted first as a
     safety net. Structural nodes are deleted and rebuilt, so the
     lesson-to-structural anchors drop with them: re-run `neoize load-lessons` immediately after, which
     the command reminds you to do.
@@ -372,8 +372,8 @@ def _load_graph_locked(args, product, cypher):
         count, saved = taskrecords.snapshot(task_labels)
     except (neoizelib.QueryError, TimeoutError, OSError) as exc:
         reason = "the graph did not answer in time" if isinstance(exc, TimeoutError) else exc
-        print(f"Refusing to reset: the task records could not be saved first ({reason}). Nothing was "
-              f"deleted. Fix that and run the same command again.", file=sys.stderr)
+        print(f"Refusing to reset: the records that exist only in the graph could not be saved first "
+              f"({reason}). Nothing was deleted. Fix that and run the same command again.", file=sys.stderr)
         return 1
     if count:
         print(f"Saved {count} task record(s) to {saved} before the reset.")
@@ -386,7 +386,7 @@ def _load_graph_locked(args, product, cypher):
     if proc.returncode != 0:
         return proc.returncode
     print(f"Loaded {args.file} for product '{product}'. Structural projection reset; "
-          f"Lesson/Topic/Operation and work-state preserved; other products untouched.")
+          f"Lesson/Topic/Operation{' and the task records' if count else ''} preserved; other products untouched.")
     print("Re-run `neoize load-lessons` now, so lesson anchors to structural nodes resolve again.")
     return 0
 

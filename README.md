@@ -43,10 +43,10 @@ they feed one graph. The id defaults to the repo name; `neoize product --set` ch
 The product is resolved in order: `NEOIZE_PRODUCT` wins over everything; otherwise the tools walk UP from
 the current directory (then `CLAUDE_PROJECT_DIR`) to the nearest ancestor that holds a
 `.neoize/project.json` and use its `product`; failing that they fall back to the git repo name and then
-the directory name. The upward walk is why `wf` and `neoize` resolve the same product whether they run
-from the repo root, a subdirectory, a linked git worktree, or a child repo nested inside a multi-repo
-workspace whose single `.neoize` lives at the workspace root. A bare `.neoize` with no `project.json`
-(the global `~/.neoize` server home) is skipped, so the walk never mistakes it for a project.
+the directory name. The upward walk is why `neoize` resolves the same product whether it runs from the
+repo root, a subdirectory, a linked git worktree, or a child repo nested inside a multi-repo workspace
+whose single `.neoize` lives at the workspace root. A bare `.neoize` with no `project.json` (the global
+`~/.neoize` server home) is skipped, so the walk never mistakes it for a project.
 
 One product id is reserved: **`shared`**, the universal layer. It holds the knowledge that is true for all
 your work with Claude, independent of any one codebase: how you run git, how a PR is opened, verification
@@ -139,53 +139,21 @@ build files and registries and writes `.neoize/graph.json` plus a Cypher form. I
 regenerate it, never hand-edit it. The small JSON is committed and diffable; a large symbol dump, if you
 add one, is a rebuildable artifact and stays out of git.
 
-## The work-state layer
+## Tasks
 
-Alongside the knowledge the same server holds **work state**: the streams, the tasks and the evidence that a
-task is actually finished. It is the one part of the graph that is not a projection of files, so it is
-authored directly rather than through JSON, and `scripts/wf` is its only sanctioned writer.
+Streams, tasks and the gate that decides when a task is done are not part of neoize. The `wf` command and
+everything around it come with the [craftline](https://github.com/foobar-beer/claude-craftline) plugin, which
+keeps its records in this graph. neoize works without it. Unlike the rest of the graph the records cannot be
+rebuilt from your files, so run `wf backup` before `neoize down --wipe`.
 
-A task moves through a fixed state machine, `TODO -> IN_PROGRESS -> IN_REVIEW -> DONE`, with `BLOCKED` and
-`DEFERRED` to the side. Two transitions are gated and cannot be taken by setting a field:
+If you used `wf` from neoize 0.17 or older, install craftline. Your tasks stay in the graph and carry on:
 
-- **DONE** goes only through `wf done`, which writes nothing and instead names every unmet requirement unless
-  all of these hold:
-  - the task is in review;
-  - every acceptance criterion has evidence of how it was met;
-  - a `pass` review exists from a Claude-family model other than the one that implemented the task;
-  - a diff scan of the change finds no provisional-work markers (a `TODO`, a `NotImplemented`, a `.skip`, a "for now");
-  - a task with a non-empty diff carries a fresh merge-check pass (see below); a task with an empty diff is exempt, since it has nothing to merge. A stale pass is waivable with `wf done --allow-stale-merge --reason`;
-  - a bigger task (a diff over the threshold, or one flagged high-risk) also carries a current external review. An external reviewer is a second opinion from outside the Claude family. It never counts as the cross-model pass. Its dissent blocks until addressed or waived with `wf done --allow-external-dissent --reason`.
-- **DEFERRED** goes only through `wf defer`, which refuses unless a resolution approved by the configured
-  approver exists for the task. The approver is `NEOIZE_APPROVER` (or `approver` in project.json, default
-  `owner`), so parking work is a human decision on the record and no agent approves its own deferral.
+```
+claude plugin marketplace add foobar-beer/claude-craftline
+claude plugin install craftline@craftline
+```
 
-A branch's diff passes the DONE gate in isolation, so two branches that each pass alone can still leave main
-RED once both land. One branch is cut before the other merges; the two then conflict in substance while git
-merges them with no textual clash. `wf merge-check` closes that gap by judging the merge result rather than
-the branch. It trial-merges a branch into current `origin/main` in a throwaway worktree and runs the suite
-there. It fails on a merge conflict or a RED merged tree. It also warns when the branch base is behind
-`origin/main`. Run it with the task id so the verdict is recorded:
-`wf merge-check --task T --test-cmd 'python3 -m unittest discover -s tests'`.
-
-That recorded pass is what makes the gate an enforcement, not a reminder. A pass is bound to the two commits
-it was taken at, the `origin/main` HEAD it merged against and the branch HEAD it tested. `wf done` reads the
-latest merge-check for the task and refuses a non-empty-diff task unless both commits still stand. A pass
-recorded against an `origin/main` that has since moved is stale, so main moving under a finished branch forces
-a re-check. A pass whose branch has since gained a commit is stale too, so merge-checking a clean branch then
-pushing a breaking commit does not slip through while `origin/main` stands still. `wf done` resolves both
-current HEADs with a cheap git read and never runs a merge itself, so its contract stays a read-and-evidence
-check.
-
-The lead-supplied inputs to these gates (`--diff-file`, `--base`, `--repo`) sit at the lead's own trust
-level. The gate couples a lead's claim to evidence so a tired or hurried lead cannot skip a step by accident;
-it is not an adversarial boundary against a lead who sets out to defeat it, nor does it try to be. A lead who
-points `--repo` at the wrong checkout or feeds a doctored diff is outside its threat model.
-
-So "done" is a state the graph can prove rather than a word a session reports about itself. The knowledge
-layer rebuilds from files, so work state is the only graph-only data. `wf backup` exports it to one JSON
-file per product then commits and pushes it to the private home repo; `wf import` restores it and
-re-derives the relationships from the foreign keys it kept.
+A link you made to `scripts/wf` keeps working once craftline is installed.
 
 ## The control surface: MCP tools
 
@@ -203,9 +171,6 @@ whole graph by calling tools, with nothing on PATH and no script for the human t
 - `promote_lessons`: move a project lesson up into the universal `shared` layer.
 - `load_shared`: load the universal lessons store into product=shared.
 - `apply`: end of work, apply everything (structure, symbols, lessons, shared) to the graph in one pass. Concurrent applies serialize through a lock that lives in the graph itself, so even a shared or remote Neo4j lets only one rebuild run at a time and a crashed holder's lock is reclaimed after a timeout.
-- The `wf_*` tools drive the work-state layer: `wf_status`, `wf_open`, `wf_pack` read it; `wf_stream`,
-  `wf_task`, `wf_criterion`, `wf_evidence`, `wf_review`, `wf_start`, `wf_submit`, `wf_escalate` build it;
-  `wf_done` and `wf_defer` are the two gates.
 
 The query tool is read-only (a write clause is refused). The control tools are explicitly mutating, and
 the host gates each tool call, so a write still asks.
@@ -231,28 +196,11 @@ neoize product [--set ID] [--mode global|project]   # print or set the product a
 neoize promote --lessons a,b,c   # move project lessons up into the shared (universal) layer
 ```
 
-The work-state layer has its own CLI, `scripts/wf`, which the `wf_*` tools wrap:
-
-```
-wf help                               # a grouped overview of every command; `wf help <command>` for one
-wf migrate                            # create the work-state constraints (once per server)
-wf stream S --title "..."             # a stream of work; then create tasks under it
-wf task T --stream S --title "..."    # a task (TODO); start / submit move it along the state machine
-wf merge-check --task T --test-cmd '...' # trial-merge the branch into current origin/main, run the suite, record the verdict
-wf done T --diff-file D               # the gate: DONE only with evidence, a cross-model pass review, a clean diff
-                                      #   a non-empty diff also needs a fresh merge-check pass; waive a stale one with --allow-stale-merge --reason
-                                      #   a bigger task also needs an external review; waive its dissent with --allow-external-dissent --reason
-wf defer T --reason R --approved-by owner   # only with an approved escalation on record (approver is configurable)
-wf backup                             # export work-state then commit and push the private home repo
-wf import                             # restore work-state from the export and re-derive relationships
-```
-
 For a terminal run outside Claude Code the connection comes from the environment, with local defaults
 matching the shipped compose: `NEOIZE_NEO4J_CONTAINER` (neoize-neo4j), `NEOIZE_NEO4J_USER` (neo4j),
-`NEOIZE_NEO4J_PASSWORD` (neoize-local). `NEOIZE_PRODUCT` overrides the resolved product, `NEOIZE_HOME`
-the shared server location and `NEOIZE_APPROVER` the work-state deferral approver (default `owner`). Inside
-the plugin the connection comes from the options you configured instead. The password is a local loopback
-throwaway, not a secret.
+`NEOIZE_NEO4J_PASSWORD` (neoize-local). `NEOIZE_PRODUCT` overrides the resolved product and
+`NEOIZE_HOME` the shared server location. Inside the plugin the connection comes from the options you
+configured instead. The password is a local loopback throwaway, not a secret.
 
 ## For other plugins
 
@@ -337,7 +285,8 @@ When several versions are in use the newest working one is published. Run the co
 session, because that is what the product is resolved from.
 
 **Keeping your nodes.** `neoize load-graph` deletes a product's structural nodes and loads them again. It
-keeps the task labels and every label that has a uniqueness constraint named `wf_<label>_key`.
+keeps the labels of craftline's task records and every label that has a uniqueness constraint named
+`wf_<label>_key`.
 
 ## Keeping it fresh
 
@@ -405,12 +354,13 @@ skills/neoize-refresh/            keep the graph current
 skills/neoize-wrap/               end-of-session capture: route what was learned to its one home
 skills/neoize-promote/            move a project lesson up into the shared (universal) layer
 skills/neoize-cypher-help/        a Cypher primer plus example queries tailored to this graph, for the Neo4j Browser
-hooks/hooks.json                  PreToolUse registration
+hooks/hooks.json                  hook registration
 hooks/graph-operation-reminder.py the operation reminder (triggers are data, in your .neoize/)
 hooks/publish-location.py         tells other plugins where neoize is
 bin/neoize                        the `neoize` command in the Bash tool
 scripts/neoize                    the CLI
 scripts/load-lessons              the lesson loader
+scripts/wf                        runs craftline's `wf`, for links made before it moved there
 scripts/neoize-mcp                the bundled read-only Neo4j MCP server (no dependency)
 templates/                        compose, schemas, example lessons, triggers, project, saved queries
 .mcp.json                         registers the bundled MCP server

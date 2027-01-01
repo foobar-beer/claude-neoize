@@ -31,9 +31,9 @@ import os
 import subprocess
 import sys
 
-# Resolve the product through the ONE shared resolver (neoizelib), so the hook, wf, the CLI and the MCP
+# Resolve the product through the ONE shared resolver (neoizelib), so the hook, the CLI and the MCP
 # server never disagree about which product a session is in. A disagreement would make this reminder pull
-# lessons from a different product than the work-state the rest of neoize sees. The hook must fail OPEN,
+# the lessons of a different product than the rest of neoize sees. The hook must fail OPEN,
 # so the import is guarded: if the shared lib cannot load (a broken install), the resolvers below fall
 # back to the same upward walk inline rather than crash the session or revert to the old cwd-only miss.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
@@ -61,7 +61,7 @@ SHARED = "shared"
 
 def _project_dir():
     """The project root whose .neoize scopes this session, through the ONE shared resolver so the hook
-    agrees with wf, the CLI and the MCP server. The inline fallback is used only if the shared lib could
+    agrees with the CLI and the MCP server. The inline fallback is used only if the shared lib could
     not be imported: it is the same upward walk to the nearest ancestor .neoize/project.json, skipping the
     server home, so even then the hook resolves the ancestor rather than the old cwd-only miss."""
     if neoizelib is not None:

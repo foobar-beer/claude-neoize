@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """`neoize load-graph` deletes a product's structural nodes and must never delete its task records. Leaving
 the task labels out once let a single rebuild wipe a product's Streams, Tasks, evidence and reviews. These
-tests run the command from a copy of the plugin that has no task layer in it, because the records must be
-safe when craftline is not installed. test_graph_live.py runs the same command against a real Neo4j."""
+tests run the command without craftline, because the records must be safe when it is not installed.
+test_graph_live.py runs the same command against a real Neo4j."""
 import http.server
 import json
 import os
@@ -14,13 +14,13 @@ import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from fakeplugin import PASSWORD, TASK_LAYER, copy_plugin, environment  # noqa: E402
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts"))
-import taskrecords  # noqa: E402
-import wfschema  # noqa: E402
+from fakeplugin import PASSWORD, ROOT, environment  # noqa: E402
 
 # Labels that hold authored knowledge or the symbol layer.
 AUTHORED = ("Lesson", "Topic", "Operation", "Symbol", "File")
+# The labels craftline's task schema defines. Written out here, so a label that gets lost in taskrecords fails.
+TASKS = ("Stream", "Task", "AcceptanceCriterion", "Evidence", "Review", "Deferral", "Escalation", "Blocker",
+         "Contract", "Release", "Session", "UsageSample", "MergeCheck")
 
 
 class Graph(http.server.BaseHTTPRequestHandler):
@@ -55,8 +55,6 @@ class TestReloadKeepsTaskRecords(unittest.TestCase):
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        self.plugin = copy_plugin(os.path.join(self.tmp, "neoize"),
-                                  without=(*TASK_LAYER, "workstate.schema.json"))
         Graph.failing = None
         Graph.records = {"Stream": [{"id": "s1", "title": 'says "hi"\\'}],
                          "Task": [{"id": "t1", "streamId": "s1"}, {"id": "t2"}], "Decision": [{"id": "d1"}]}
@@ -74,7 +72,7 @@ class TestReloadKeepsTaskRecords(unittest.TestCase):
 
     def load_graph(self):
         """(exit status, stderr, the statement that deletes or None)."""
-        p = subprocess.run([sys.executable, os.path.join(self.plugin, "scripts", "neoize"), "load-graph", self.graph],
+        p = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "neoize"), "load-graph", self.graph],
                            text=True, capture_output=True, env=self.env, cwd=self.tmp)
         self.assertNotIn(PASSWORD, p.stdout + p.stderr)
         with open(self.log, encoding="utf-8") as fh:
@@ -92,7 +90,7 @@ class TestReloadKeepsTaskRecords(unittest.TestCase):
     def test_every_task_label_is_kept_and_the_records_are_saved_first(self):
         status, err, reset = self.load_graph()
         self.assertEqual((status, err), (0, ""))
-        for label in (*AUTHORED, *wfschema.labels(), "Decision"):
+        for label in (*AUTHORED, *TASKS, "Decision"):
             self.assertIn(f"n:`{label}`", reset)
         saved = self.read_saved()
         self.assertEqual((saved["product"], saved["nodes"]), ("p1", Graph.records))
@@ -125,9 +123,6 @@ class TestReloadKeepsTaskRecords(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIsNotNone(reset)
         self.assertEqual(self.read_saved(), before)
-
-    def test_neoize_knows_every_label_the_task_schema_defines(self):
-        self.assertEqual(set(wfschema.labels()) - set(taskrecords.LABELS), set())
 
 
 if __name__ == "__main__":

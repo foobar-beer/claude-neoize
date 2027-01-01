@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Regression tests for cwd-independent product resolution.
 
-`wf` and `neoize` resolve the product from `.neoize/project.json`. The resolver used to look only at the
+neoize resolves the product from `.neoize/project.json`. The resolver used to look only at the
 starting directory, so running from a repo subdirectory, a linked git worktree, or a child repo nested
 inside a multi-repo workspace (whose single `.neoize` sits at the workspace root) resolved no project
-and fell through to the git repo name, a silently WRONG product, and `wf` then reported "no Task".
+and fell through to the git repo name, a silently WRONG product.
 
 Two things are proven here with real git repositories and worktrees, no docker needed:
 
@@ -13,12 +13,10 @@ Two things are proven here with real git repositories and worktrees, no docker n
   pins the OLD one-line resolver in place and shows it mis-resolves, so the assertion is genuinely red on
   the old behaviour and green on the walk-up.
 
-  Persistence (TestReviewPersistsFromWorktree) - the path scripts/grok-review drives, `wf review
-  --reviewer grok`, run from a worktree / child-repo cwd. The old resolver makes `wf review` exit nonzero
-  and record nothing (the 'exit 0 but no review' class of failure: the write never lands); the walk-up
-  makes it find the task and persist the Review under the right product. nl.cypher is replaced by a small
-  in-memory graph that binds the product exactly as the real one does (via nl.product()), so the real
-  resolver stays in the loop.
+  The interface for other plugins (the api cases in TestResolveMultiRepoWorkspace) - `neoize api` called from a worktree or a
+  child repo answers with the workspace product and binds it in every query. A caller that writes records
+  relies on that: with the old resolver a write from a child repo went to the wrong product or found
+  nothing. Only the graph itself is replaced, so the real resolver stays in the loop.
 """
 import contextlib
 import io
@@ -31,12 +29,13 @@ import tempfile
 import types
 import unittest
 from importlib.machinery import SourceFileLoader
+from unittest import mock
 
 _SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
 _HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks")
 sys.path.insert(0, _SCRIPTS)
+import neoizeapi  # noqa: E402
 import neoizelib as nl  # noqa: E402
-wf = SourceFileLoader("wf", os.path.join(_SCRIPTS, "wf")).load_module()  # noqa: E402
 
 # The other consumers of the shared resolver, loaded so a test exercises them directly (not only
 # neoizelib), which is what catches a pasted copy drifting from the one resolver.
@@ -77,7 +76,7 @@ class _ResolveBase(unittest.TestCase):
         self._env = {k: os.environ.get(k) for k in ("NEOIZE_PRODUCT", "CLAUDE_PROJECT_DIR", "NEOIZE_HOME")}
         os.environ.pop("NEOIZE_PRODUCT", None)
         os.environ.pop("CLAUDE_PROJECT_DIR", None)
-        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="wfresolve-"))
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="resolve-"))
 
     def tearDown(self):
         os.chdir(self._cwd)
@@ -159,7 +158,7 @@ class TestResolveMultiRepoWorkspace(_ResolveBase):
         _git(["add", "-A"], self.child)
         _git(["commit", "-q", "-m", "seed"], self.child)
         # A linked worktree of the child, placed inside the workspace so it is still below the workspace
-        # .neoize (the way grok-review's `wf review` runs from the repo path, which is under the workspace).
+        # .neoize (the way a caller runs in the repo path, which is under the workspace).
         self.child_wt = os.path.join(self.workspace, "cff-web-wt")
         _git(["worktree", "add", "-q", "--detach", self.child_wt, "HEAD"], self.child)
 
@@ -188,6 +187,36 @@ class TestResolveMultiRepoWorkspace(_ResolveBase):
             self.assertEqual(nl.product(), "cff-web")
             self.assertNotEqual(nl.product(), "cff-test")
 
+    def ask(self, cwd):
+        """The product `neoize api` answers with and binds in a query, asked from cwd."""
+        bound = []
+
+        def query_rows(query, params, timeout, container):
+            bound.append((params["product"], params["products"]))
+            return []
+
+        os.chdir(cwd)
+        with mock.patch.object(nl, "why_not_running", lambda *a: None), \
+                mock.patch.object(nl, "query_rows", query_rows):
+            answer = neoizeapi.answer(json.dumps({"interface": 1, "queries": [{"query": "RETURN 1 AS one"}]}))
+        self.assertNotIn("error", answer)
+        self.assertEqual(bound, [(answer["product"], answer["products"])])
+        return answer["product"]
+
+    def test_api_from_child_repo_root(self):
+        self.assertEqual(self.ask(self.child), "cff-test")
+
+    def test_api_from_child_worktree(self):
+        self.assertEqual(self.ask(self.child_wt), "cff-test")
+
+    def test_api_from_child_subdirectory(self):
+        self.assertEqual(self.ask(os.path.join(self.child, "src")), "cff-test")
+
+    def test_old_resolver_gives_api_the_repo_name(self):
+        # Red proof: a record written from the child repo would land under the wrong product.
+        with self.old_resolver():
+            self.assertEqual(self.ask(self.child), "cff-web")
+
 
 class TestEnvOverrideStillWins(_ResolveBase):
     def test_neoize_product_beats_the_walk(self):
@@ -199,116 +228,9 @@ class TestEnvOverrideStillWins(_ResolveBase):
         self.assertEqual(nl.product(), "override-test")
 
 
-class _FakeGraph:
-    """An in-memory stand-in for the graph that answers the three query shapes `wf review` issues. It
-    binds the product discriminant via the real nl.product() exactly as neoizelib.cypher does, so the cwd
-    walk-up stays under test: a write lands under whatever product the resolver picks, and a lookup finds
-    the task only if the same product was resolved."""
-
-    def __init__(self):
-        self.tasks = set()     # (product, task_id)
-        self.reviews = []      # recorded Review props, each with its resolved product
-
-    def seed_task(self, product, task_id):
-        self.tasks.add((product, task_id))
-
-    def is_running(self, *a, **k):
-        return True
-
-    def cypher(self, query, params=None):
-        params = params or {}
-        product = wf.nl.product()
-        if ":Task" in query and "RETURN count(n) AS n" in query:
-            n = sum(1 for (p, i) in self.tasks if p == product and i == params.get("id"))
-            return True, f"n\n{n}"
-        if "MERGE (n:Review" in query and "RETURN n.id AS id" in query:
-            rec = {"product": product}
-            rec.update(params)
-            self.reviews.append(rec)
-            return True, 'id\n"%s"' % params.get("id")
-        # relationship merge and anything else: a harmless ok (wf review ignores its return value)
-        return True, ""
-
-
-class TestReviewPersistsFromWorktree(_ResolveBase):
-    """ac-09af6f44: drive the grok-review recording path (`wf review --reviewer grok`) from a child-repo /
-    worktree cwd in a multi-repo workspace. Reproduce the no-persist failure on the old resolver, then
-    show the walk-up records the Review under the right product."""
-
-    def setUp(self):
-        super().setUp()
-        self.workspace = os.path.join(self.tmp, "CosmicFreedomFunk")
-        os.makedirs(self.workspace)
-        _write_project(self.workspace, "cff-test")
-        self.child = os.path.join(self.workspace, "cff-web")
-        os.makedirs(self.child)
-        _git(["init", "-q"], self.child)
-        _seed_file(self.child)
-        os.makedirs(os.path.join(self.child, "src"))
-        _seed_file(os.path.join(self.child, "src"), ".keep")  # git tracks files, not empty dirs
-        _git(["add", "-A"], self.child)
-        _git(["commit", "-q", "-m", "seed"], self.child)
-        self.child_wt = os.path.join(self.workspace, "cff-web-wt")
-        _git(["worktree", "add", "-q", "--detach", self.child_wt, "HEAD"], self.child)
-        # The task exists under the workspace product, as it does in the real graph.
-        self.graph = _FakeGraph()
-        self.graph.seed_task("cff-test", "cff-task")
-        self._is_running, self._cypher = wf.nl.is_running, wf.nl.cypher
-        wf.nl.is_running = self.graph.is_running
-        wf.nl.cypher = self.graph.cypher
-
-    def tearDown(self):
-        wf.nl.is_running = self._is_running
-        wf.nl.cypher = self._cypher
-        super().tearDown()
-
-    def _review(self):
-        args = types.SimpleNamespace(
-            task="cff-task", reviewer="grok", verdict="inconclusive",
-            findings="[public diff base..HEAD] external review", implementer=None, id=None,
-            criterion=None)
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = wf.cmd_review(args)
-        return code, out.getvalue(), err.getvalue()
-
-    def test_old_resolver_records_nothing_from_child_repo(self):
-        # Reproduce the failure first: from the child repo the old resolver picks the wrong product, the
-        # task is not found there, and wf review records no Review node.
-        os.chdir(self.child)
-        with self.old_resolver():
-            code, _, err = self._review()
-        self.assertNotEqual(code, 0)
-        self.assertIn("no Task", err)
-        self.assertEqual(self.graph.reviews, [])
-
-    def test_review_persists_from_child_repo_root(self):
-        os.chdir(self.child)
-        code, out, err = self._review()
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(self.graph.reviews), 1)
-        rec = self.graph.reviews[0]
-        self.assertEqual(rec["product"], "cff-test")
-        self.assertEqual(rec["reviewer"], "grok")
-        self.assertEqual(rec["verdict"], "inconclusive")
-
-    def test_review_persists_from_child_worktree(self):
-        os.chdir(self.child_wt)
-        code, out, err = self._review()
-        self.assertEqual(code, 0, err)
-        self.assertEqual(len(self.graph.reviews), 1)
-        self.assertEqual(self.graph.reviews[0]["product"], "cff-test")
-
-    def test_review_persists_from_child_subdir(self):
-        os.chdir(os.path.join(self.child, "src"))
-        code, out, err = self._review()
-        self.assertEqual(code, 0, err)
-        self.assertEqual(self.graph.reviews[0]["product"], "cff-test")
-
-
 class TestConsumersUseSharedResolver(_ResolveBase):
     """finding 2: the CLI, the MCP server, the lessons loader and the hook must resolve through the ONE
-    shared resolver, so a copy cannot drift from wf while the suite stays green. Each consumer is driven
+    shared resolver, so a copy cannot drift while the suite stays green. Each consumer is driven
     directly in the multi-repo layout, not only neoizelib."""
 
     def setUp(self):

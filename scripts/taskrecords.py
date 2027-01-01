@@ -27,9 +27,10 @@ def labels():
 
 
 def snapshot(keep):
-    """Write this product's task records to the file `wf export` writes and `wf import` restores. Returns
-    (count, path). Raises when any query fails, so a partial snapshot is never taken for a whole one. With
-    no records in the graph nothing is written, so the last good snapshot survives an emptied graph."""
+    """Write this product's task records to the file that craftline's `wf export` writes and its `wf import`
+    restores. Returns (count, path). Raises when any query fails, so a partial snapshot is never taken for a
+    whole one. With no records in the graph nothing is written, so the last good snapshot survives an emptied
+    graph."""
     product = nl.product()
     nodes = {}
     for label in keep:

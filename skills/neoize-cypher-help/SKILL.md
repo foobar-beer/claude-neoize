@@ -23,19 +23,19 @@ paraphrase it: it is the part the user asked for when they could not remember ho
 > A Cypher query is a sentence with three parts: find a pattern, filter it, then say what to return.
 >
 > ```
-> MATCH (t:Task {product: $product})      // FIND: every Task node in this project
-> WHERE t.state = 'IN_REVIEW'             // FILTER: keep only those in review
-> RETURN t.id, t.state                    // RETURN: show these columns
+> MATCH (l:Lesson {product: $product})    // FIND: every Lesson node in this project
+> WHERE l.kind = 'rule'                   // FILTER: keep only the rules
+> RETURN l.id, l.title                    // RETURN: show these columns
 > ```
 >
-> - **Nodes** sit in round brackets: `(t:Task)`. The `t` is a short name you pick so you can refer back to that node; `:Task` is its label (the kind of thing). To match on a property, put it in curly braces: `(t:Task {state: 'DONE'})`.
-> - **Relationships** are arrows with the type in square brackets. `(t:Task)-[:HAS_CRITERION]->(c:AcceptanceCriterion)` reads "a Task that HAS_CRITERION an AcceptanceCriterion". The arrow points the way the relationship runs.
+> - **Nodes** sit in round brackets: `(l:Lesson)`. The `l` is a short name you pick so you can refer back to that node; `:Lesson` is its label (the kind of thing). To match on a property, put it in curly braces: `(l:Lesson {kind: 'rule'})`.
+> - **Relationships** are arrows with the type in square brackets. `(l:Lesson)-[:ANCHORS_TO]->(t:Topic)` reads "a Lesson that ANCHORS_TO a Topic". The arrow points the way the relationship runs.
 > - **MATCH** is the pattern to find. **WHERE** adds filters the pattern cannot express (ranges, `CONTAINS`, lists). **RETURN** lists what you want back. **ORDER BY** sorts it. **LIMIT** caps how many rows come back.
 > - **A table or a picture?** `RETURN l.title, t.id` gives a table of values. Name the relationship and return the nodes with it instead (`RETURN l, a, t`) to make the Browser draw a graph with the links. Reach for the picture when you want to see how things connect.
-> - Text values go in single quotes (`'DONE'`). Numbers and `true`/`false` do not.
+> - Text values go in single quotes (`'rule'`). Numbers and `true`/`false` do not.
 > - While you are exploring, end a query with `LIMIT 25` so a large graph does not flood the screen.
 >
-> **Scoping by product.** Every node carries a `product`, so a query must say which products it spans. A work-state or structural query stays on this project with `{product: $product}` in the node, or `WHERE n.product = $product`. A knowledge query (lessons) spans this project plus the shared layer with `WHERE n.product IN $products`. Set both parameters once with the two `:param` lines below, then paste any query as-is.
+> **Scoping by product.** Every node carries a `product`, so a query must say which products it spans. A structural query stays on this project with `{product: $product}` in the node, or `WHERE n.product = $product`. A knowledge query (lessons) spans this project plus the shared layer with `WHERE n.product IN $products`. Set both parameters once with the two `:param` lines below, then paste any query as-is.
 
 ## Driving neoize: call the tools, not a shell path
 
@@ -88,7 +88,7 @@ Browser remembers the choice per label.
 
 So every query runs as-is, pull a couple of real ids to drop into the examples: a Topic id
 (`MATCH (t:Topic) RETURN t.id LIMIT 3`), an Operation id and, if a structural layer exists, one id of
-the busiest structural label. If a work-state layer exists (a `Task` node), also pull a real Task id
+the busiest structural label. If the craftline plugin keeps tasks here (a `Task` node exists), also pull a real Task id
 (`MATCH (t:Task {product:$product}) RETURN t.id LIMIT 3`) and a Stream id. Use those actual values in the
 examples rather than a placeholder.
 
@@ -105,16 +105,15 @@ Two rules for how the queries are written, both so the result is pleasant to loo
   its links, which reads as complete rather than a bare list. Fall back to a table (scalar columns) only
   when the answer really is a number, a date or a short list to read: a count, the oldest-by-date, a set of
   verdicts. Say which one it is in the one-liner.
-- **Scope by product.** Knowledge queries span the union with `WHERE n.product IN $products`; work-state and
-  structural queries stay on this project with `{product:$product}`. Return `l.product` on the table-style
+- **Scope by product.** Knowledge queries span the union with `WHERE n.product IN $products`; structural
+  and task queries stay on this project with `{product:$product}`. Return `l.product` on the table-style
   knowledge queries, so the user sees which rows are shared and which are this project's.
 
 Before the groups, print this short orientation so the reader knows what the graph holds and which query to
-reach for:
+reach for. Leave the Work-state line out when there is no `Task` node:
 
 > **What is in the graph and where to look**
 >
-> There are two layers.
 > - **Knowledge**, what has been learned. A **Lesson** is one note. A **Topic** groups lessons by subject (verification, git, voice). An **Operation** groups them by action (deploy, open-pr, content-audit). To see a topic with everything on it, run "a topic with all its lessons". For an action, run "an operation with all its lessons". To search by word, run "lessons that mention a term".
 > - **Work-state**, what is being done. A **Stream** holds **Task**s. A Task carries **AcceptanceCriterion**s, the **Evidence** that satisfies them and the **Review**s behind its DONE. An **Escalation** or a **Blocker** hangs off a Task that is stuck. To see the board, run "every stream with its tasks". For one task's gate, run "a task with its criteria and evidence". For who reviewed it, run "every review on a task".
 > - To just look at the shape, run a whole-picture query at the end.
@@ -126,14 +125,14 @@ reach for:
 - lessons that mention a term you care about, with what they anchor to (change the term): `MATCH (l:Lesson)-[a:ANCHORS_TO]->(x) WHERE l.product IN $products AND l.body CONTAINS '<term>' RETURN l, a, x`
 - the oldest lessons, reconcile candidates (a table, you want the dates): `MATCH (l:Lesson) WHERE l.product IN $products RETURN l.product, l.title, l.prov_date ORDER BY l.prov_date LIMIT 15`
 
-**Work-state layer (only when a `Task` node exists), this project only:** the tasks, their gates and the
+**Work-state (only when a `Task` node exists, they come from the craftline plugin), this project only:** the tasks, their gates and the
 reviews behind a DONE. Drop in the real Task id from Step 2 where `'<task>'` appears.
 - the board, every stream with its tasks, drawn: `MATCH (s:Stream {product:$product})-[h:HAS_TASK]->(t:Task) RETURN s, h, t`
 - a task with its criteria and the evidence satisfying each, drawn: `MATCH (t:Task {product:$product, id:'<task>'})-[hc:HAS_CRITERION]->(c:AcceptanceCriterion) OPTIONAL MATCH (e:Evidence)-[sat:SATISFIES]->(c) RETURN t, hc, c, sat, e`
 - every review on a task, newest first, so you see who passed and who dissented (a table, you want the verdicts): `MATCH (r:Review)-[:OF]->(t:Task {product:$product, id:'<task>'}) RETURN r.reviewer, r.verdict, r.at ORDER BY r.at DESC`
 - the external second opinions outside the Claude family, Grok today, with their verdicts (a table): `MATCH (r:Review {product:$product}) WHERE NOT any(fam IN ['claude','opus','sonnet','haiku','fable'] WHERE toLower(r.reviewer) CONTAINS fam) RETURN r.taskId, r.reviewer, r.verdict, r.at ORDER BY r.at DESC`
 - the high-risk tasks, the ones a bigger-task external review is required on before DONE (a table): `MATCH (t:Task {product:$product}) WHERE t.highRisk = true RETURN t.id, t.state`
-- a DONE task with no acceptance criteria, the vacuous-pass hole the gate now closes, expect no rows (a table): `MATCH (t:Task {product:$product}) WHERE t.state='DONE' AND NOT (t)-[:HAS_CRITERION]->() RETURN t.id`
+- a DONE task with no acceptance criteria, expect no rows (a table): `MATCH (t:Task {product:$product}) WHERE t.state='DONE' AND NOT (t)-[:HAS_CRITERION]->() RETURN t.id`
 - open escalations waiting on the owner, with their task, drawn: `MATCH (e:Escalation {product:$product})-[o:OF_TASK]->(t:Task) WHERE coalesce(e.resolved,false)=false RETURN e, o, t`
 - what blocks a task, drawn: `MATCH (t:Task {product:$product})-[b:BLOCKED_BY]->(bl:Blocker) RETURN t, b, bl`
 
@@ -146,13 +145,13 @@ If the structural nodes carry lessons, draw the lessons for a node:
 `MATCH (l:Lesson {product:$product})-[a:ANCHORS_TO]->(n {product:$product, id:'<real>'}) RETURN l, a, n`.
 
 **The whole picture (for a demo, or a look at the shape):**
-- show me everything, the authored graph (knowledge and work-state together) as one view, with the large machine-generated structural layer left out so it does not swamp the draw: `MATCH (n)-[r]->(m) WHERE n.product IN $products AND m.product IN $products AND any(lbl IN labels(n) WHERE lbl IN ['Lesson','Topic','Operation','Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) AND any(lbl IN labels(m) WHERE lbl IN ['Lesson','Topic','Operation','Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) RETURN n, r, m LIMIT 300`
+- show me everything, the authored graph as one view, with the large machine-generated structural layer left out so it does not swamp the draw: `MATCH (n)-[r]->(m) WHERE n.product IN $products AND m.product IN $products AND any(lbl IN labels(n) WHERE lbl IN ['Lesson','Topic','Operation','Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) AND any(lbl IN labels(m) WHERE lbl IN ['Lesson','Topic','Operation','Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) RETURN n, r, m LIMIT 300`
 - the knowledge map, backbone first: every Topic and Operation this project knows, with the lessons pinned on each (an OPTIONAL match, so a topic with no lessons yet still shows): `MATCH (a) WHERE (a:Topic OR a:Operation) AND a.product IN $products OPTIONAL MATCH (l:Lesson)-[r:ANCHORS_TO]->(a) WHERE l.product IN $products RETURN a, r, l`
-- just the work-state (wf) graph for this project: `MATCH (n {product:$product})-[r]->(m {product:$product}) WHERE any(lbl IN labels(n)+labels(m) WHERE lbl IN ['Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) RETURN n, r, m`
+- only when a `Task` node exists, just the work-state graph for this project: `MATCH (n {product:$product})-[r]->(m {product:$product}) WHERE any(lbl IN labels(n)+labels(m) WHERE lbl IN ['Stream','Task','AcceptanceCriterion','Evidence','Review','Escalation','Blocker']) RETURN n, r, m`
 
 The structural layer is left out of the "show me everything" draw on purpose: it runs to many thousands of
 symbols and DECLARES edges, far past what the Browser shows at once, so drawing it raw would bury the
-knowledge and the work-state under code structure. For its shape use the schema overview below. For a slice
+knowledge under code structure. For its shape use the schema overview below. For a slice
 use the structural-layer queries above with a real id. To include a raw structural sample anyway, drop the
 two label filters from the first query and keep the `LIMIT`.
 

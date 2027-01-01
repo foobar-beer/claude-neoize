@@ -51,7 +51,7 @@ import neoizelib
 
 
 def _project_json():
-    # ONE resolver, shared with wf, the CLI, the MCP server and the hook, so a direct run of this loader
+    # ONE resolver, shared with the CLI, the MCP server and the hook, so a direct run of this loader
     # resolves the same product they do from a subdirectory, a worktree or a multi-repo child repo.
     return neoizelib.project_json()
 
