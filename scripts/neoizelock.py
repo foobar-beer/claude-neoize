@@ -22,8 +22,8 @@ it spawns (a symbols_refresh that shells back to neoize), sees the stamp and tre
 a no-op. Only the outermost holder talks to the graph and only it releases. Without this, apply holding
 the lock and then calling load-graph, which also locks, would deadlock against its own lock.
 
-The cypher callable is injected (signature `cypher(query, params=None) -> (ok, text)`, as neoizelib.cypher
-returns): on success text is stdout, on failure it is the error. Callers pass the exact runner their
+The cypher callable is injected (signature `cypher(query, params=None) -> (ok, text)`): on success text is
+what cypher-shell --format plain prints, on failure it is the error. Callers pass the exact runner their
 writes use, so the lock lands in the same container as the work it guards, and tests pass a fake graph.
 """
 import contextlib
@@ -167,11 +167,10 @@ def release(cypher, token, scope=DEFAULT_SCOPE):
 
 
 @contextlib.contextmanager
-def held(cypher=None, scope=DEFAULT_SCOPE, log=None, ttl_ms=None, wait_s=None, poll_s=None):
+def held(cypher, scope=DEFAULT_SCOPE, log=None, ttl_ms=None, wait_s=None, poll_s=None):
     """Context manager around a critical section. Reentrant by env token: if this process, or a parent
     that spawned it, already holds the lock, the body runs with no second acquire and no release. Yields
     True when this is the outermost holder that actually took the lock, False when the call is reentrant."""
-    cypher = cypher or nl.cypher
     if os.environ.get(ENV_TOKEN):
         yield False
         return

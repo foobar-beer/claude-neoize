@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the pure parts of neoizelib (output parsing, product resolution). The cypher() call
-needs a live container and is exercised by the integration smoke test, not here."""
+"""Unit tests for the pure parts of neoizelib (output parsing, product resolution)."""
 import os
 import sys
 import unittest
@@ -29,7 +28,7 @@ class TestRowParsing(unittest.TestCase):
 
     def test_rows_keeps_row_with_quote_then_comma(self):
         # Regression: a value holding a quote followed by a comma used to parse to the wrong field
-        # count and be silently dropped, so the DONE gate could miss an acceptance criterion.
+        # count and be silently dropped, so a caller could miss a record.
         text = ('id, text, kind\n'
                 '"a", "says \\"hi\\", then go", "test"\n'
                 '"b", "plain", "test"')
@@ -47,7 +46,7 @@ class TestRowParsing(unittest.TestCase):
         self.assertEqual(neoizelib.rows(text), [{"id": "t1", "path": "a\\b"}])
 
     def test_rows_roundtrips_real_criterion_with_backslash_quote_and_commas(self):
-        # Regression for the wf done / wf pack crash (ValueError: row parsed to N fields, header
+        # Regression for a crash (ValueError: row parsed to N fields, header
         # has M) on a real acceptance criterion. The exact cypher-shell --format plain
         # serialization of a value that holds literal backslash-quote pairs plus several commas:
         # the quote is escaped as \" and the backslash is left literal, so the stored \" prints
@@ -90,10 +89,6 @@ class TestRowParsing(unittest.TestCase):
     def test_rows_empty(self):
         self.assertEqual(neoizelib.rows(""), [])
         self.assertEqual(neoizelib.rows("   "), [])
-
-    def test_scalar(self):
-        self.assertEqual(neoizelib.scalar("n\n42"), "42")
-        self.assertIsNone(neoizelib.scalar(""))
 
 
 class TestProductResolution(unittest.TestCase):
