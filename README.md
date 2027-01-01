@@ -161,7 +161,11 @@ add one, is a rebuildable artifact and stays out of git.
 Streams, tasks and the gate that decides when a task is done are not part of neoize. The `wf` command and
 everything around it come with the [craftline](https://github.com/foobar-beer/claude-craftline) plugin, which
 keeps its records in this graph. neoize works without it. Unlike the rest of the graph the records cannot be
-rebuilt from your files, so run `wf backup` before `neoize down --wipe`.
+rebuilt from your files, so run `wf backup` before `neoize down --wipe`. The README of craftline explains
+the backup, the merge check and who approves a deferral.
+
+The two plugins meet in one place. neoize runs the graph and offers `neoize api`, described under "For other
+plugins". craftline stores and reads its records through it and has the gate, the hooks and the tools for them.
 
 If you used `wf` from neoize 0.17 or older and do not have craftline yet, install it. Your tasks stay in the
 graph and carry on:
