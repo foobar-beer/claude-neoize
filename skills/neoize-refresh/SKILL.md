@@ -15,8 +15,8 @@ the graph, so never run `neoize down --wipe` for a refresh. Run this against a r
 The fastest path, when you just want EVERYTHING current, is `apply` (`neoize apply`): it regenerates and
 loads the structure, runs the project's symbol-layer refresh, loads the project lessons pruned and the
 shared layer, in one pass and the right order. Reach for it after a working session (it is what
-`neoize-wrap` ends with). The piecemeal steps below are for when you want to reload ONE layer on its own,
-or need to understand or debug what `apply` runs.
+`/neoize:neoize-wrap` ends with). The piecemeal steps below are for when you want to reload ONE layer on its
+own, or need to understand or debug what `apply` runs.
 
 ## Driving neoize: call the tools, not a shell path
 

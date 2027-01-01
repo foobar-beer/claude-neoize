@@ -1,6 +1,6 @@
 ---
 name: neoize-migrate
-description: Migrate a project's existing written knowledge (a large CLAUDE.md, docs, a notes directory, agent memory) into neoize lessons anchored to topics and operations. Use after neoize-init, when there is a body of hard-won knowledge to move into the graph.
+description: Migrate a project's existing written knowledge (a large CLAUDE.md, docs, a notes directory, agent memory) into neoize lessons anchored to topics and operations. Use after /neoize:neoize-init, when there is a body of hard-won knowledge to move into the graph.
 when_to_use: The user has an existing CLAUDE.md or docs full of gotchas and conventions and wants them in the graph, or asks to "migrate the docs", "import our notes", or "turn the CLAUDE.md into lessons".
 ---
 
@@ -8,20 +8,20 @@ when_to_use: The user has an existing CLAUDE.md or docs full of gotchas and conv
 
 You are moving a project's existing prose knowledge into the graph as authored lessons. The goal is
 retrieval by relevance: a maintainer pulls the lessons that touch what they are editing instead of
-scrolling one enormous file. Precede this with `neoize-init` so `.neoize/` and the graph exist.
+scrolling one enormous file. Precede this with `/neoize:neoize-init` so `.neoize/` and the graph exist.
 
 The failure mode to avoid is a migration that produces TWO copies of every fact, the prose and the
 lesson, which then drift. So migration ends with the source prose replaced by a short pointer, not left
 as a second home for the same fact.
 
-`neoize-init` already set this project's product. Every lesson the loader writes is stamped with it
+`/neoize:neoize-init` already set this project's product. Every lesson the loader writes is stamped with it
 automatically, so you never put a product into a lesson; these migrated lessons land only in this
 product's graph even when the server is shared with others. Most of a project's own docs are exactly that:
 project knowledge. But a doc you are migrating may hold a UNIVERSAL rule (how you run git, how a PR is
 opened, the writing voice) that is true for every project. Route that one to the **shared** layer, not
-here: author it under `~/.neoize/shared/lessons` (or migrate it into the project and `/neoize:promote` it
-up). The bar for shared is high, so when a rule is even slightly tied to this product, keep it in the
-project.
+here: author it under `~/.neoize/shared/lessons` (or migrate it into the project and
+`/neoize:neoize-promote` it up). The bar for shared is high, so when a rule is even slightly tied to this
+product, keep it in the project.
 
 ## Driving neoize: call the tools, not a shell path
 
@@ -44,8 +44,8 @@ tree, an agent memory directory). Read them. Classify each unit of knowledge int
 - **Universal rule or convention** - always applies. This STAYS in `CLAUDE.md` as prose, it is not a
   lesson. Loading it on demand would be wrong, it has to be always-on.
 - **Situational gotcha or technical note** anchored to specific code - a symbol, a subsystem, a file,
-  a protocol. This becomes a **Lesson anchored to a Topic** (or a structural node, if neoize-init built
-  the structural layer).
+  a protocol. This becomes a **Lesson anchored to a Topic** (or a structural node, if `/neoize:neoize-init`
+  built the structural layer).
 - **Behavioural trap at a decision point** - a thing that bites when you push, release, close a ticket,
   run a migration. This becomes a **Lesson anchored to an Operation**, plus a row in
   `.neoize/triggers.json` so the hook surfaces it when that operation fires.
@@ -114,8 +114,8 @@ Inventory the project's slash commands, skills, subagents, hooks and agent instr
   `load_graph`, `rebuild_structure`, ...), the `.neoize/` paths, and the plugin's MCP server tool names.
   Propose the exact rename or path change.
 - **A process that captures end-of-session knowledge** (a wrap or hand-off routine) should route its
-  knowledge through `/neoize:wrap`, so a learned fact lands in its one home rather than being pasted back
-  into an always-on file. Propose that it call wrap.
+  knowledge through `/neoize:neoize-wrap`, so a learned fact lands in its one home rather than being pasted
+  back into an always-on file. Propose that it call `/neoize:neoize-wrap`.
 - **A reflex or reminder that fired through a now-retired hook** should move to `.neoize/triggers.json`
   plus a lesson anchored to the matching `Operation`, so the neoize hook surfaces it. Propose the trigger
   row and the lesson.
