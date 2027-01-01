@@ -28,9 +28,10 @@ services:
       - "127.0.0.1:7687:7687"   # Bolt (cypher-shell, the MCP server)
     restart: unless-stopped
     volumes:
-      # Persistent so the graph survives a restart. It is only a projection of the authored JSON and
-      # the code, so it can always be rebuilt; the volume saves the reload, not the data. Named `data`,
-      # so under the project it is `neoize-global_data`, distinct from a legacy `neoize_neoize_data`.
+      # Persistent so the graph survives a restart. Lessons and structure can be loaded again from files.
+      # The task records of the craftline plugin exist only here, so run `wf backup` for every product
+      # with tasks before you delete this volume. Named `data`, so under the project it is
+      # `neoize-global_data`, distinct from a legacy `neoize_neoize_data`.
       - data:/data
     healthcheck:
       # A real authenticated query over HTTP. Not cypher-shell: that starts a JVM on every probe, which

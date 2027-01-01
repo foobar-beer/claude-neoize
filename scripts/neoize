@@ -27,7 +27,7 @@ never overwrites another; reads span the shared+project union; `neoize promote` 
 into the shared layer.
 
   neoize up                 # start the ONE shared Neo4j (docker compose, loopback only)
-  neoize down               # stop it (keeps the volume; `down --wipe` drops it too)
+  neoize down               # stop it (keeps the data; `down --wipe` deletes it for every product)
   neoize status             # is it up, the shared+project counts this session reads and the roster
   neoize load-lessons ...   # load authored lessons for this product (delegates to scripts/load-lessons)
   neoize load-graph <file>  # load this product's collector .cypher, resetting only its structural layer
@@ -1051,7 +1051,9 @@ def main():
 
     sub.add_parser("up", help="start the local Neo4j").set_defaults(func=cmd_up)
     d = sub.add_parser("down", help="stop the local Neo4j")
-    d.add_argument("--wipe", action="store_true", help="also drop the data volume")
+    d.add_argument("--wipe", action="store_true",
+                   help="also delete the data of every product in this graph. Lessons and structure come "
+                        "back from files, craftline's task records only from `wf backup`")
     d.set_defaults(func=cmd_down)
     sub.add_parser("status", help="is it up, and what does it hold").set_defaults(func=cmd_status)
 

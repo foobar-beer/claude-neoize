@@ -344,9 +344,9 @@ with confidence.
 ## Upgrading an existing graph
 
 A graph built before the product discriminant has nodes with no product on them and a collector that
-emits `{id:...}` keys. Upgrading is safe, because the graph is only a projection of your files: you wipe
-it and rebuild under the new code; nothing authored is lost (lessons are the JSON files, structure
-comes from the collector). Per project:
+emits `{id:...}` keys. You wipe it and load it again with the new code. Lessons come back from the JSON files
+and the structure from the collector. Tasks do not come back from files. If the graph has any, back them up
+before step 4 as described under "Tasks". Per project:
 
 1. Install this version and restart Claude Code so the new MCP server registers.
 2. Write `.neoize/project.json` with `neoize product --set <id> --mode <global|project>`. To keep running
@@ -356,8 +356,10 @@ comes from the collector). Per project:
    `{product:$product, id:...}`. `neoize load-graph` refuses the old `{id:...}` form, which is the reminder
    if you forget.
 4. Rebuild clean. In project mode: `neoize down --wipe`, `neoize up`, then `neoize load-graph` and
-   `neoize load-lessons`. In global mode: `neoize up` (the shared server), then the same two loads; once
-   `neoize status` shows the product, retire the old per-project container and its volume.
+   `neoize load-lessons`. If you made a backup of tasks, run `wf migrate` once and `wf import` for
+   every product after that. In global mode: `neoize up` (the shared server), then the same two loads; once
+   `neoize status` shows the product, retire the old per-project container and its volume. Tasks in the old
+   container need the same backup and import.
 5. Separate the universal half. Knowledge that holds for every project (git discipline, PR flow,
    verification, writing voice) belongs in the `shared` layer, not in a product: `neoize promote --lessons
    <ids>` moves those lessons into `~/.neoize/shared/lessons`, then `neoize shared load` loads them as

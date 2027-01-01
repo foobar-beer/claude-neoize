@@ -4,6 +4,7 @@
 
 - With a craftline that is too old or missing, a link to neoize's `scripts/wf` now prints every command you need, in order. The marketplace update was missing. Without it Claude Code said that the old craftline was already the latest version or installed the old one again.
 - `neoize load-graph` no longer calls the records it saves task records. An older neoize could leave a session record in the graph of a user who never had a task. It is saved and kept as before.
+- The `graph_down` tool, `neoize down --help`, the README and the compose template say that a wipe deletes the data of every product and that task records come back only from `wf backup`.
 
 ## 0.18.0
 
