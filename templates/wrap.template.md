@@ -1,6 +1,6 @@
 # neoize wrap routing
 
-Where each kind of fact goes at the end of a session. `/neoize:wrap` reads this to route what was
+Where each kind of fact goes at the end of a session. `/neoize:neoize-wrap` reads this to route what was
 learned. Fill in the paths for this project (relative to the workspace root, or absolute). Each fact
 lives in exactly ONE of these homes.
 
@@ -12,7 +12,7 @@ lives in exactly ONE of these homes.
 
 - **Lessons** (everything the graph holds: always-on discipline AND situational gotchas AND
   decision-point traps, each with a `scope` of `always` or `situational`):
-  `.neoize/lessons/`  (the default; `/neoize:wrap` authors here)
+  `.neoize/lessons/`  (the default; `/neoize:neoize-wrap` authors here)
 
 ## Always-on rules file
 

@@ -259,7 +259,8 @@ def tool_load_graph(args):
 def tool_rebuild_structure(args):
     collect = os.path.join(_neoize_dir(), "collect.py")
     if not os.path.isfile(collect):
-        return False, f"no collector at {collect} (this project ships none; run neoize-init to scaffold one)."
+        return False, (f"no collector at {collect} (this project ships none; run "
+                       "/neoize:neoize-init to scaffold one).")
     return _run([sys.executable, collect])
 
 
@@ -313,8 +314,8 @@ def tool_load_shared(args):
 def tool_apply(args):
     """Apply EVERYTHING authored to the live graph in one pass: regenerate and load the structural layer,
     run the project's symbol-layer refresh if it declares one, load this project's lessons (pruned), then
-    load the shared layer. The end-of-work companion to wrap: it takes 'the JSON is saved' to 'the graph is
-    current'. Set no_prune to keep graph lessons that are absent from the files."""
+    load the shared layer. The end-of-work companion to /neoize:neoize-wrap: it takes 'the JSON is saved' to
+    'the graph is current'. Set no_prune to keep graph lessons that are absent from the files."""
     args = args or {}
     return _cli("apply", *(["--no-prune"] if args.get("no_prune") else []), timeout=1800)
 
@@ -474,10 +475,10 @@ TOOLS = [
     {
         "name": "apply",
         "description": "MUTATING. Apply EVERYTHING authored to the live graph in one pass, the end-of-work "
-                       "companion to wrap: it regenerates and loads the structural layer (.neoize/collect.py "
-                       "then load-graph), runs the project's symbol-layer refresh if project.json declares a "
-                       "`symbols_refresh` command, loads this project's lessons, then loads the shared layer. "
-                       "Both lesson layers are pruned against their store, so a retired lesson leaves the "
+                       "companion to /neoize:neoize-wrap: it regenerates and loads the structural layer "
+                       "(.neoize/collect.py then load-graph), runs the project's symbol-layer refresh if "
+                       "project.json declares a `symbols_refresh` command, loads this project's lessons, then "
+                       "loads the shared layer. Both lesson layers are pruned against their store, so a retired lesson leaves the "
                        "graph too. This is what takes 'the JSON is saved' to 'the graph is current', so a "
                        "new lesson or symbol is actually retrievable. Each step is skipped when it does not "
                        "apply and the run stops on the first failure. Can take minutes if a symbol layer is "

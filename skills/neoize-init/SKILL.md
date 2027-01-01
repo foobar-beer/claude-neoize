@@ -1,6 +1,6 @@
 ---
 name: neoize-init
-description: Set up the neoize knowledge graph for the current project. Use once per project to bring up the local Neo4j, scaffold .neoize/, propose a project-specific structural collector, and wire the "query the graph first" reflex. Run before neoize-migrate or neoize-refresh.
+description: Set up the neoize knowledge graph for the current project. Use once per project to bring up the local Neo4j, scaffold .neoize/, propose a project-specific structural collector, and wire the "query the graph first" reflex. Run before /neoize:neoize-migrate or /neoize:neoize-refresh.
 when_to_use: The user wants to start using neoize in a repo that has none, or asks to "set up the graph", "initialize neoize", or "turn this project into a knowledge graph".
 ---
 
@@ -18,7 +18,8 @@ that holds for all work with Claude (git discipline, PR flow, verification, writ
 global server, so in global mode every session READS the union of `shared` and its own product. Once this
 project is set up it automatically sees the machine's shared wisdom on top of its own. This project
 WRITES to its own product; a lesson that turns out to be universal is promoted up to `shared` with
-`/neoize:promote`. A project-mode graph is self-contained and has no shared layer (see the modes below).
+`/neoize:neoize-promote`. A project-mode graph is self-contained and has no shared layer (see the modes
+below).
 
 The discriminant is carried in both server modes; the mode is only a lifecycle choice:
 
@@ -113,10 +114,11 @@ Create, if absent:
 - `.neoize/triggers.json` - copy from `${CLAUDE_PLUGIN_ROOT}/templates/triggers.template.json`, then
   trim it to the operations this project actually has.
 - `.neoize/wrap.md` - copy from `${CLAUDE_PLUGIN_ROOT}/templates/wrap.template.md`, then set its paths to
-  this project's real stores (the changelog and the agent-memory location). This is what `/neoize:wrap`
-  reads to route end-of-session facts to their one home. The always-on rules file is not a hand-authored
-  store: a `scope: always` lesson is materialised into it by `neoize apply`, at the `rules_file` path in
-  `project.json` (default `CLAUDE.md`). Run `neoize always-on --write` once to add the managed block.
+  this project's real stores (the changelog and the agent-memory location). This is what
+  `/neoize:neoize-wrap` reads to route end-of-session facts to their one home. The always-on rules file is
+  not a hand-authored store: a `scope: always` lesson is materialised into it by `neoize apply`, at the
+  `rules_file` path in `project.json` (default `CLAUDE.md`). Run `neoize always-on --write` once to add the
+  managed block.
 - `.neoize/queries/` - copy the saved retrieval queries from `${CLAUDE_PLUGIN_ROOT}/templates/queries/`.
 
 Do not overwrite a file that already exists. Report what you created and what you left alone.
@@ -198,9 +200,9 @@ lessons are promoted. If it already has lessons, confirm they are in view: a rea
 Operation returns rows under `product = 'shared'` from this project's context.
 
 Nothing to import, by design. When this project learns something universal, it is promoted UP into shared
-with `/neoize:promote`, so every other project gains it too. Mention that to the user. Do not copy another
-product's lessons in; reading the shared layer is how wisdom is reused. (In project mode there is no shared
-layer, so this step does not apply.)
+with `/neoize:neoize-promote`, so every other project gains it too. Mention that to the user. Do not copy
+another product's lessons in; reading the shared layer is how wisdom is reused. (In project mode there is no
+shared layer, so this step does not apply.)
 
 ## Step 9 - wire the "graph first" reflex
 
@@ -220,5 +222,5 @@ lessons.
 
 Report, in one message: the product id and mode you set, what you created, the node counts now in this
 product's graph, the one query you proved the MCP path with, whether the shared layer is in view and the
-exact next step (run `/neoize:migrate` to move existing docs into lessons). Name anything you did not do,
-for example a deferred symbol layer, rather than rounding it up to done.
+exact next step (run `/neoize:neoize-migrate` to move existing docs into lessons). Name anything you did not
+do, for example a deferred symbol layer, rather than rounding it up to done.

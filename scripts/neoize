@@ -3,7 +3,7 @@
 neoize - bring up the shared knowledge graph, load lessons into it and query it.
 
 The graph has two layers. The STRUCTURAL/SYMBOL layer is produced by a per-project collector (the
-`neoize-init` skill proposes one for your codebase, because what counts as structure is yours, not
+`/neoize:neoize-init` skill proposes one for your codebase, because what counts as structure is yours, not
 generic). The KNOWLEDGE layer is authored lessons in .neoize/lessons/*.json, loaded on top, and is
 fully generic. This CLI owns the database lifecycle and the generic knowledge layer.
 
@@ -250,8 +250,9 @@ def cmd_up(args):
     if _mode() == "project":
         compose = os.path.join(_neoize_dir(), "docker-compose.neo4j.yml")
         if not os.path.isfile(compose):
-            print("project mode but no .neoize/docker-compose.neo4j.yml exists. Run /neoize:init to "
-                  "scaffold this project's own server, or switch to global mode.", file=sys.stderr)
+            print("project mode but no .neoize/docker-compose.neo4j.yml exists. Run "
+                  "/neoize:neoize-init to scaffold this project's own server, or switch to global mode.",
+                  file=sys.stderr)
             return 1
         print(f"Starting the per-project Neo4j from {compose} ...")
     else:
@@ -865,11 +866,11 @@ def cmd_always_on(args):
 
 # ----------------------------------------------------------------------------- apply (full graph refresh)
 def cmd_apply(args):
-    """Apply EVERYTHING authored to the live graph in one pass: the end-of-work companion to wrap. It
-    regenerates and loads the structural layer, runs the project's symbol-layer refresh if it declares one,
-    loads this project's lessons, loads the shared layer, then regenerates the always-on rules block, all
-    scoped to this product. It is the single command that takes 'I saved the JSON' to 'the graph is current',
-    so a lesson or a new symbol is actually retrievable, not just on disk.
+    """Apply EVERYTHING authored to the live graph in one pass: the end-of-work companion to
+    /neoize:neoize-wrap. It regenerates and loads the structural layer, runs the project's symbol-layer
+    refresh if it declares one, loads this project's lessons, loads the shared layer, then regenerates the
+    always-on rules block, all scoped to this product. It is the single command that takes 'I saved the JSON'
+    to 'the graph is current', so a lesson or a new symbol is actually retrievable, not just on disk.
 
     Each step is skipped cleanly when it does not apply, and the run stops on the first failure:
       1. structure - run .neoize/collect.py (if present), then load-graph the .cypher it writes (resets

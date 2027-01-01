@@ -26,8 +26,8 @@ lesson lives in exactly one.
 
 The bar for shared is HIGH: a wrong shared lesson pollutes every future session, so when a fact is even
 slightly tied to this product, keep it in the project. Default to project. A lesson already in the project
-that turns out to be universal is moved up with `promote` (the `/neoize:promote` skill), never copied, so
-it never lives in both and shows up twice in the union read.
+that turns out to be universal is moved up with `promote` (the `/neoize:neoize-promote` skill), never
+copied, so it never lives in both and shows up twice in the union read.
 
 ## Driving neoize: call the tools, not a shell path
 
@@ -128,7 +128,7 @@ only on disk is not retrievable. End the session by applying the whole of what y
   fix that step rather than loading the rest by hand.
 - If you only authored lessons and touched no code or symbols, `apply` still does the right thing (it skips
   the structure and symbol steps), so it is always the safe end-of-work action. For the individual pieces
-  (just reload lessons, just rebuild structure) defer to the `neoize-refresh` routine.
+  (just reload lessons, just rebuild structure) defer to the `/neoize:neoize-refresh` routine.
 
 ## Step 6 - keep one home per fact
 

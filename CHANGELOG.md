@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.2
+
+- The skills, the messages of the CLI and the tools, the README and the `wrap.md` template name the commands as Claude Code registers them, for example `/neoize:neoize-wrap`. Many of them said `/neoize:wrap`, which Claude Code does not know.
+
 ## 0.18.1
 
 - With a craftline that is too old or missing, a link to neoize's `scripts/wf` now prints every command you need, in order. The marketplace update was missing. Without it Claude Code said that the old craftline was already the latest version or installed the old one again.

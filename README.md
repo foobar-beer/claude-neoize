@@ -116,9 +116,9 @@ one you configured. For a terminal run of the CLI outside the plugin you can sti
 `NEOIZE_NEO4J_*` variables yourself.
 
 The product and the mode are a per-project choice, not a plugin option, so they live in
-`.neoize/project.json` (which `init` writes and you version-control) rather than in the plugin settings.
-In project mode the container the tools reach is `neoize-<product>`, derived from that file; in global
-mode it is the configured `neoize-neo4j`.
+`.neoize/project.json` (which `/neoize:neoize-init` writes and you version-control) rather than in the
+plugin settings. In project mode the container the tools reach is `neoize-<product>`, derived from that
+file; in global mode it is the configured `neoize-neo4j`.
 
 ## Quick start
 
@@ -129,11 +129,12 @@ In the project you want a graph for:
 /neoize:neoize-migrate    # moves your existing CLAUDE.md / docs / notes into lessons
 ```
 
-`init` sets up `.neoize/` in your repo (you version-control it), has you confirm the product id and the
-server mode, starts Neo4j and walks you through proposing the structural schema for your codebase. The new
-project reads the machine's `shared` layer from the start, so it does not begin empty. `migrate` reads the
-prose knowledge you already have, sorts it into lessons anchored to topics and operations, loads it, and
-replaces each migrated block with a one-line pointer so the same fact never lives in two places.
+`/neoize:neoize-init` sets up `.neoize/` in your repo (you version-control it), has you confirm the
+product id and the server mode, starts Neo4j and walks you through proposing the structural schema for your
+codebase. The new project reads the machine's `shared` layer from the start, so it does not begin empty.
+`/neoize:neoize-migrate` reads the prose knowledge you already have, sorts it into lessons anchored to
+topics and operations, loads it, and replaces each migrated block with a one-line pointer so the same fact
+never lives in two places.
 
 Ask the graph anything through the MCP server once it is up, for example "pull the lessons on the proxy
 subsystem" or "what breaks if I change this module".
@@ -337,9 +338,9 @@ and its `scope` (`situational`, retrieved on demand through its anchor, or `alwa
 session). An always-applies rule is a `scope: always` lesson that `neoize apply` materialises into a
 managed block in the always-on rules file, so it is authored once in the graph rather than hand-written
 into `CLAUDE.md`. History goes to the changelog, session state goes to agent memory. The homes other than
-the graph are named in `.neoize/wrap.md`, which `init` scaffolds for you. The rule it enforces is that
-each fact lives in exactly one place, because a fact written twice drifts and the stale copy gets cited
-with confidence.
+the graph are named in `.neoize/wrap.md`, which `/neoize:neoize-init` scaffolds for you. The rule it
+enforces is that each fact lives in exactly one place, because a fact written twice drifts and the stale
+copy gets cited with confidence.
 
 ## Upgrading an existing graph
 
