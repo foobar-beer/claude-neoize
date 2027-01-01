@@ -86,6 +86,23 @@ Then, in Claude Code:
 
 Restart Claude Code once after installing, so the bundled MCP server registers.
 
+### Updating
+
+Run this in a terminal and restart Claude Code:
+
+```
+claude plugin marketplace update
+claude plugin update neoize@foobar-beer
+```
+
+Do not skip the first command. Without it an update can answer that you already have the latest version.
+
+If you have craftline, update it as well. From neoize 0.18 on the `wf` command comes from there:
+
+```
+claude plugin update craftline@craftline
+```
+
 ### Connection
 
 neoize talks to one local Neo4j container over loopback. The connection (container name, user,
@@ -146,14 +163,16 @@ everything around it come with the [craftline](https://github.com/foobar-beer/cl
 keeps its records in this graph. neoize works without it. Unlike the rest of the graph the records cannot be
 rebuilt from your files, so run `wf backup` before `neoize down --wipe`.
 
-If you used `wf` from neoize 0.17 or older, install craftline. Your tasks stay in the graph and carry on:
+If you used `wf` from neoize 0.17 or older and do not have craftline yet, install it. Your tasks stay in the
+graph and carry on:
 
 ```
 claude plugin marketplace add foobar-beer/claude-craftline
 claude plugin install craftline@craftline
 ```
 
-A link you made to `scripts/wf` keeps working once craftline is installed.
+A link you made to `scripts/wf` in a checkout of this repository keeps working once craftline is installed.
+Remove a link into `~/.claude/plugins/cache`. That folder belongs to one version and still has the old `wf`.
 
 ## The control surface: MCP tools
 
