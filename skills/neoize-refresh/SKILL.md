@@ -6,9 +6,11 @@ when_to_use: The user asks to "refresh the graph", "reload lessons", "rebuild th
 
 # neoize-refresh
 
-You are bringing the graph back into agreement with the code and the authored lessons. The graph is a
-projection: it is always safe to rebuild, never hand-edit it in the Neo4j browser, because a reload
-loses the edit. Run this against a running graph (`neoize status`; `neoize up` if it is down).
+You are bringing the graph back into agreement with the code and the authored lessons. Lessons
+and structure in the graph are a projection of files. It is safe to load them again. Never hand-edit them in
+the Neo4j browser, because a reload loses the edit. The task records of the craftline plugin exist only in
+the graph, so never run `neoize down --wipe` for a refresh. Run this against a running graph
+(`neoize status`; `neoize up` if it is down).
 
 The fastest path, when you just want EVERYTHING current, is `apply` (`neoize apply`): it regenerates and
 loads the structure, runs the project's symbol-layer refresh, loads the project lessons pruned and the

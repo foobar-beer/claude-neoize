@@ -71,9 +71,10 @@ class TestReloadKeepsTaskRecords(unittest.TestCase):
             fh.write("MERGE (:Module {product:$product, id:'m'});\n")
 
     def load_graph(self):
-        """(exit status, stderr, the statement that deletes or None)."""
+        """(exit status, stderr, the statement that deletes or None). The output is in self.out."""
         p = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "neoize"), "load-graph", self.graph],
                            text=True, capture_output=True, env=self.env, cwd=self.tmp)
+        self.out = p.stdout
         self.assertNotIn(PASSWORD, p.stdout + p.stderr)
         with open(self.log, encoding="utf-8") as fh:
             runs = fh.read()
@@ -94,6 +95,17 @@ class TestReloadKeepsTaskRecords(unittest.TestCase):
             self.assertIn(f"n:`{label}`", reset)
         saved = self.read_saved()
         self.assertEqual((saved["product"], saved["nodes"]), ("p1", Graph.records))
+
+    def test_a_session_left_by_an_old_neoize_is_kept_without_a_word_about_tasks(self):
+        """The compaction hook of neoize 0.17 wrote a Session node also for a user who never had a task."""
+        Graph.records = {"Session": [{"id": "one", "compactCount": "1"}]}
+        status, err, reset = self.load_graph()
+        self.assertEqual((status, err), (0, ""))
+        self.assertIn("n:`Session`", reset)
+        self.assertEqual(self.read_saved()["nodes"], Graph.records)
+        self.assertIn(f"Saved 1 record(s) that exist only in the graph to {self.saved}", self.out)
+        self.assertIn("and the records that exist only in the graph preserved", self.out)
+        self.assertNotIn("task", self.out.replace(self.tmp, "").lower())
 
     def test_the_reset_is_refused_when_any_part_of_the_snapshot_fails(self):
         os.makedirs(os.path.dirname(self.saved))

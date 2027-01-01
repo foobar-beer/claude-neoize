@@ -18,7 +18,7 @@ CONTROL (mutating): these drive the local graph and the project's .neoize/ files
 `neoize` CLI (or the project's collector) internally, so the logic lives in one place.
   - graph_status      : is the graph up, and what does it hold.
   - graph_up          : start the local Neo4j container (docker compose).
-  - graph_down        : stop it (optionally drop the data volume).
+  - graph_down        : stop it (optionally delete the data of every product in it).
   - load_lessons      : load the authored lessons into the graph.
   - load_graph        : load the structural .cypher, resetting only the structural projection.
   - rebuild_structure : regenerate the structural graph from the code (runs .neoize/collect.py).
@@ -360,11 +360,15 @@ TOOLS = [
     },
     {
         "name": "graph_down",
-        "description": "MUTATING. Stop the local Neo4j container. Set wipe to also drop the data volume "
-                       "(the graph is a projection, so it can be rebuilt).",
+        "description": "MUTATING. Stop the local Neo4j container. Set wipe to also delete its data volume, "
+                       "which holds the data of EVERY product in this graph, not only the current one. "
+                       "Lessons and structure can be loaded again from files. The task records of the "
+                       "craftline plugin cannot, unless `wf backup` ran before for every product with tasks.",
         "inputSchema": {
             "type": "object",
-            "properties": {"wipe": {"type": "boolean", "description": "Also drop the data volume."}}
+            "properties": {"wipe": {"type": "boolean", "description": (
+                "Also delete the data of EVERY product in this graph. Task records are lost for good "
+                "unless `wf backup` ran for every product with tasks.")}}
         }
     },
     {

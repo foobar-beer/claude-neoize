@@ -27,7 +27,7 @@ never overwrites another; reads span the shared+project union; `neoize promote` 
 into the shared layer.
 
   neoize up                 # start the ONE shared Neo4j (docker compose, loopback only)
-  neoize down               # stop it (keeps the volume; `down --wipe` drops it too)
+  neoize down               # stop it (keeps the data; `down --wipe` deletes it for every product)
   neoize status             # is it up, the shared+project counts this session reads and the roster
   neoize load-lessons ...   # load authored lessons for this product (delegates to scripts/load-lessons)
   neoize load-graph <file>  # load this product's collector .cypher, resetting only its structural layer
@@ -367,6 +367,7 @@ def _load_graph_locked(args, product, cypher):
     the lock wraps the whole section without indenting every line."""
     # Task records live only in the graph, so they are saved to a file first and the reset is refused
     # when that fails. The reset deletes only the collector's rebuildable structural projection.
+    # The messages do not say "task": a user without tasks can have a Session node from neoize 0.17.
     try:
         task_labels = taskrecords.labels()
         count, saved = taskrecords.snapshot(task_labels)
@@ -376,7 +377,7 @@ def _load_graph_locked(args, product, cypher):
               f"({reason}). Nothing was deleted. Fix that and run the same command again.", file=sys.stderr)
         return 1
     if count:
-        print(f"Saved {count} task record(s) to {saved} before the reset.")
+        print(f"Saved {count} record(s) that exist only in the graph to {saved} before the reset.")
     preserved = ["Lesson", "Topic", "Operation", "Symbol", "File"] + task_labels
     keep = " OR ".join(f"n:`{lbl}`" for lbl in preserved)
     reset = "MATCH (n {product:$product}) WHERE NOT (" + keep + ") DETACH DELETE n;\n"
@@ -385,8 +386,9 @@ def _load_graph_locked(args, product, cypher):
     sys.stderr.write(proc.stderr)
     if proc.returncode != 0:
         return proc.returncode
+    kept = "Lesson/Topic/Operation" + (" and the records that exist only in the graph" if count else "")
     print(f"Loaded {args.file} for product '{product}'. Structural projection reset; "
-          f"Lesson/Topic/Operation{' and the task records' if count else ''} preserved; other products untouched.")
+          f"{kept} preserved; other products untouched.")
     print("Re-run `neoize load-lessons` now, so lesson anchors to structural nodes resolve again.")
     return 0
 
@@ -1049,7 +1051,9 @@ def main():
 
     sub.add_parser("up", help="start the local Neo4j").set_defaults(func=cmd_up)
     d = sub.add_parser("down", help="stop the local Neo4j")
-    d.add_argument("--wipe", action="store_true", help="also drop the data volume")
+    d.add_argument("--wipe", action="store_true",
+                   help="also delete the data of every product in this graph. Lessons and structure come "
+                        "back from files, craftline's task records only from `wf backup`")
     d.set_defaults(func=cmd_down)
     sub.add_parser("status", help="is it up, and what does it hold").set_defaults(func=cmd_status)
 
