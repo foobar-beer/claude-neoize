@@ -1,0 +1,10 @@
+#!/usr/bin/env python3
+"""The `neoize` command. Claude Code puts a plugin's bin/ on PATH in the Bash tool. The CLI itself is
+scripts/neoize. This finds it next to its own real location, so a symlink to this file works too."""
+import os
+import runpy
+import sys
+
+SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "scripts")
+sys.path.insert(0, SCRIPTS)
+runpy.run_path(os.path.join(SCRIPTS, "neoize"), run_name="__main__")

@@ -39,6 +39,7 @@ into the shared layer.
   neoize check-graph        # run the project's structural check (.neoize/check.py), if it has one
   neoize graph-health [--all] # graph-wide lesson health: off-enum taxonomy, oversized, duplicate titles
   neoize query "<cypher>"   # run one Cypher query ($product and $products are bound for scoping)
+  neoize api                # one JSON request on stdin, one JSON response on stdout, for other plugins
   neoize product [--set ID] # print (or set) the product and mode this project resolves to
   neoize promote --lessons x,y  # move project lessons up into the shared layer (~/.neoize/shared)
 
@@ -63,7 +64,7 @@ import sys
 import lessonschema
 import neoizelib
 import neoizelock
-import wfschema
+import taskrecords
 
 _HERE = os.path.dirname(os.path.realpath(__file__))   # realpath resolves the ~/.local/bin symlink to the real scripts/ dir
 _PLUGIN_ROOT = os.path.dirname(_HERE)          # scripts/ -> plugin root
@@ -329,7 +330,7 @@ def cmd_load_lessons(args):
 def cmd_load_graph(args):
     """Load a project collector's .cypher into the graph, resetting ONLY the structural projection.
     The knowledge layer (Lesson, Topic, Operation), the symbol layer (Symbol, File) and the work-state
-    layer (Stream, Task and the rest, taken from the schema) are preserved, because they are authored,
+    layer (Stream, Task and the rest, see taskrecords) are preserved, because they are authored,
     expensive to rebuild or own their own lifecycle; the work-state is also snapshotted first as a
     safety net. Structural nodes are deleted and rebuilt, so the
     lesson-to-structural anchors drop with them: re-run `neoize load-lessons` immediately after, which
@@ -364,21 +365,20 @@ def cmd_load_graph(args):
 def _load_graph_locked(args, product, cypher):
     """The reset-and-load critical section of load-graph, run under the in-graph apply lock. Split out so
     the lock wraps the whole section without indenting every line."""
-    # Snapshot work-state before the reset, so a mis-scope can never cause unrecoverable loss again.
-    # Never delete without a backup: abort the reset if the snapshot fails.
-    snap = subprocess.run([sys.executable, os.path.join(_HERE, "wf"), "export"],
-                          env=dict(os.environ, NEOIZE_PRODUCT=product),
-                          capture_output=True, text=True)
-    if snap.returncode != 0:
-        sys.stderr.write(snap.stdout + snap.stderr)
-        print("Refusing to reset: the work-state snapshot failed, so the reset could lose work-state "
-              "unrecoverably. Fix the export, then retry.", file=sys.stderr)
+    # Task records live only in the graph, so they are saved to a file first and the reset is refused
+    # when that fails. The reset deletes only the collector's rebuildable structural projection.
+    try:
+        task_labels = taskrecords.labels()
+        count, saved = taskrecords.snapshot(task_labels)
+    except (neoizelib.QueryError, TimeoutError, OSError) as exc:
+        reason = "the graph did not answer in time" if isinstance(exc, TimeoutError) else exc
+        print(f"Refusing to reset: the task records could not be saved first ({reason}). Nothing was "
+              f"deleted. Fix that and run the same command again.", file=sys.stderr)
         return 1
-    # Preserve the authored layer, the symbol layer and every work-state label the schema defines;
-    # delete only the collector's rebuildable structural projection. Work-state was once omitted here
-    # and a reset wiped a product's Streams and Tasks, so the set is sourced from the schema.
-    preserved = ["Lesson", "Topic", "Operation", "Symbol", "File"] + wfschema.labels()
-    keep = " OR ".join("n:" + lbl for lbl in preserved)
+    if count:
+        print(f"Saved {count} task record(s) to {saved} before the reset.")
+    preserved = ["Lesson", "Topic", "Operation", "Symbol", "File"] + task_labels
+    keep = " OR ".join(f"n:`{lbl}`" for lbl in preserved)
     reset = "MATCH (n {product:$product}) WHERE NOT (" + keep + ") DETACH DELETE n;\n"
     proc = _cypher(reset + cypher, {"product": product})
     sys.stdout.write(proc.stdout)
@@ -1032,6 +1032,17 @@ def cmd_sync_queries(args):
     return 0
 
 
+def cmd_api(args):
+    """One JSON request on stdin, one JSON response on stdout, for other plugins. See neoizeapi."""
+    import neoizeapi
+    response = neoizeapi.answer(sys.stdin.buffer.read())
+    print(json.dumps(response))
+    if "error" in response:
+        print(f"neoize: {response['error']['message']}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Bring up, load and query the local knowledge graph.")
     sub = ap.add_subparsers(dest="cmd")
@@ -1072,6 +1083,9 @@ def main():
     q = sub.add_parser("query", help="run one Cypher query")
     q.add_argument("cypher", help="the Cypher query")
     q.set_defaults(func=cmd_query)
+
+    sub.add_parser("api", help="answer one JSON request on stdin, for other plugins (see the README)"
+                   ).set_defaults(func=cmd_api)
 
     pr = sub.add_parser("product", help="print or set the product and mode this project resolves to")
     pr.add_argument("--set", metavar="ID", help="write this product id into .neoize/project.json")

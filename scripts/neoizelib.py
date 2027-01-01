@@ -2,8 +2,8 @@
 """
 neoizelib - shared connection and product-scoping helpers for neoize tools.
 
-The lifecycle CLI (neoize), the MCP server (neoize-mcp) and the work-state CLI (wf) all reach the same
-local Neo4j with the product discriminant bound, so one server holds many products without collision.
+The lifecycle CLI (neoize), its `api` command for other plugins (neoizeapi), the MCP server (neoize-mcp) and
+the work-state CLI (wf) all reach the same local Neo4j with the product discriminant bound, so one server holds many products without collision.
 cypher() here asks over Neo4j's HTTP endpoint and falls back to `docker exec <container> cypher-shell`. This module is the single home of that plumbing, so a
 new tool does not re-derive it. lessonschema.py plays the same role for the lesson taxonomy.
 
@@ -16,7 +16,10 @@ import base64
 import http.client
 import json
 import os
+import re
+import socket
 import subprocess
+import time
 
 SHARED = "shared"
 
@@ -173,14 +176,38 @@ def shared_dir():
     return os.environ.get("NEOIZE_HOME") or os.path.join(os.path.expanduser("~"), ".neoize")
 
 
-def is_running(name=None):
+def why_not_running(name=None, timeout=None):
+    """None when the container is running, else one readable sentence that says why it cannot be used."""
     name = name or container()
     try:
         out = subprocess.run(["docker", "ps", "--format", "{{.Names}}"],
-                             capture_output=True, text=True, check=False)
+                             capture_output=True, text=True, check=False, timeout=timeout)
     except FileNotFoundError:
-        return False
-    return name in out.stdout.split()
+        return "docker not found on PATH. Is Docker installed and running?"
+    except subprocess.TimeoutExpired:
+        return f"docker did not answer within {timeout:.0f}s."
+    if name in out.stdout.split():
+        return None
+    if out.returncode != 0:
+        return f"docker does not answer: {out.stderr.strip()}"
+    return f"Neo4j container '{name}' is not running. Start it with: neoize up"
+
+
+def is_running(name=None):
+    return why_not_running(name) is None
+
+
+def write_atomic(path, text):
+    """Replace a file in one step, so a reader never sees half of it and a failed write keeps the old one."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
 
 
 class NotSent(Exception):
@@ -190,6 +217,10 @@ class NotSent(Exception):
 
 class QueryError(Exception):
     """The server answered and refused the query."""
+
+
+class OutcomeUnknown(QueryError):
+    """The query was sent and no usable answer came back, so it may have run."""
 
 
 _ADDRESSES = {}
@@ -230,10 +261,10 @@ def http_query(address, query, params, user, pw, timeout):
                          {"Content-Type": "application/json", "Authorization": f"Basic {auth}"})
             resp = conn.getresponse()
             raw = resp.read()
-        except TimeoutError:
-            raise
+        except socket.timeout:  # its own class before Python 3.10, which macOS still ships
+            raise TimeoutError("no answer") from None
         except (OSError, http.client.HTTPException) as exc:
-            raise QueryError(f"connection lost: {exc}")
+            raise OutcomeUnknown(f"connection lost: {exc}")
         try:
             data = json.loads(raw)
         except ValueError:
@@ -273,6 +304,16 @@ def _plain_text(columns, data):
     return "\n".join([", ".join(columns)] + [", ".join(_plain_value(v) for v in row) for row in data])
 
 
+def _bind(params):
+    """The caller's params with product and products added, unless the caller set them."""
+    params = dict(params or {})
+    if "product" not in params:
+        params["product"] = product()
+    if "products" not in params:
+        params["products"] = read_products()
+    return params
+
+
 def cypher(query, params=None, timeout=30, use_container=None):
     """Run one query, returning (ok, text) with text as cypher-shell --format plain prints it. product and
     products are bound on every call, so a query scopes with {product:$product} or
@@ -282,34 +323,139 @@ def cypher(query, params=None, timeout=30, use_container=None):
     HTTP first. cypher-shell runs only when the query was never sent, so a write cannot run twice."""
     user, pw = creds()
     cname = use_container or container()
-    merged = {"product": product(), "products": read_products()}
-    if params:
-        merged.update(params)
+    merged = _bind(params)
     try:
-        return True, _plain_text(*http_query(http_address(cname), query, merged, user, pw, timeout))
-    except NotSent:
-        return _cypher_shell(query, merged, timeout, cname, user, pw)
+        try:
+            return True, _plain_text(*http_query(http_address(cname), query, merged, user, pw, timeout))
+        except NotSent:
+            return True, _cypher_shell(query, merged, timeout, cname, user, pw)
     except TimeoutError:
         return False, f"query timed out after {timeout}s."
     except QueryError as exc:
         return False, str(exc)
 
 
+def query_rows(query, params=None, timeout=30, use_container=None):
+    """Run one query the way cypher() does and return its rows as dicts with typed values: a number is a
+    number, true is True, null is None and a list or a map keeps its shape. Raises QueryError when the query
+    failed, OutcomeUnknown or TimeoutError when it may have run. timeout covers the fallback too."""
+    deadline = time.monotonic() + timeout
+    user, pw = creds()
+    cname = use_container or container()
+    merged = _bind(params)
+    try:
+        columns, data = http_query(http_address(cname, min(5, timeout)), query, merged, user, pw, timeout)
+    except NotSent:
+        left = max(0.1, deadline - time.monotonic())
+        columns, data = _typed_table(_cypher_shell(query, merged, left, cname, user, pw))
+    return [dict(zip(columns, row)) for row in data]
+
+
+def _cypher_literal(v):
+    """A parameter value as Cypher. JSON is valid Cypher except for the keys of a map."""
+    if isinstance(v, dict):
+        return "{" + ", ".join("`" + str(k).replace("`", "``") + "`: " + _cypher_literal(x)
+                               for k, x in v.items()) + "}"
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_cypher_literal(x) for x in v) + "]"
+    return json.dumps(v, ensure_ascii=False)
+
+
 def _cypher_shell(query, params, timeout, cname, user, pw):
+    """Run one query through the container's cypher-shell and return its plain text. Raises QueryError or
+    TimeoutError, never with the command in the message, because the command holds the password."""
     cmd = ["docker", "exec", "-i", cname, "cypher-shell", "-u", user, "-p", pw, "--format", "plain"]
     for k, v in params.items():
-        # cypher-shell parameter form: "name => <cypher literal>". A JSON-encoded scalar or list is a valid
-        # literal (a string becomes quoted, a number stays bare), which is exactly what is wanted.
-        cmd += ["--param", f"{k} => {json.dumps(v, ensure_ascii=False)}"]
+        cmd += ["--param", f"{k} => {_cypher_literal(v)}"]
     try:
         proc = subprocess.run(cmd, input=query, text=True, capture_output=True, timeout=timeout)
     except FileNotFoundError:
-        return False, "docker not found on PATH. Is Docker installed and running?"
+        raise QueryError("docker not found on PATH. Is Docker installed and running?")
     except subprocess.TimeoutExpired:
-        return False, f"query timed out after {timeout}s."
+        raise TimeoutError("cypher-shell") from None
     if proc.returncode != 0:
-        return False, (proc.stderr or proc.stdout or "cypher-shell failed").strip()
-    return True, proc.stdout.strip()
+        raise QueryError((proc.stderr or proc.stdout or "cypher-shell failed").strip())
+    return proc.stdout.strip()
+
+
+_STRING = re.compile(r'"((?:[^"\\]|\\"|\\)*)"(?=, |[\]})\n]|$)')
+_KEY = re.compile(r"(?:`((?:[^`]|``)*)`|(\w+)): ")
+_BARE = re.compile(r'[^"\[\]{}(),\n]+')
+_NODE = re.compile(r"\((?::[^{}\"]*?)? ?(?=[{)])")
+_INT = re.compile(r"-?\d+$")
+_FLOAT = re.compile(r"-?\d+\.\d+(E-?\d+)?$")
+
+
+def _typed_table(text):
+    """(columns, rows) with typed values from cypher-shell --format plain output. The shell does not escape a
+    backslash, so a string that ends with one looks like an escaped quote and is told apart by what follows.
+    Output that does not parse raises OutcomeUnknown, because the query did run."""
+    if not text:
+        return [], []
+    header, _, body = text.partition("\n")
+    columns = header.split(", ")
+    rows_, pos = [], 0
+    try:
+        while pos < len(body):
+            row = []
+            while True:
+                value, pos = _typed_value(body, pos)
+                row.append(value)
+                if not body.startswith(", ", pos):
+                    break
+                pos += 2
+            if len(row) != len(columns) or (pos < len(body) and body[pos] != "\n"):
+                raise ValueError(pos)
+            rows_.append(row)
+            pos += 1
+    except ValueError:
+        raise OutcomeUnknown("the query ran but the cypher-shell output could not be read.") from None
+    return columns, rows_
+
+
+def _typed_value(text, pos):
+    """(value, next position) for the one value that starts at pos. A node reads as the map of its
+    properties, as it does over HTTP. Raises ValueError when there is none."""
+    if text.startswith('"', pos):
+        m = _STRING.match(text, pos)
+        if not m:
+            raise ValueError(pos)
+        return m.group(1).replace('\\"', '"'), m.end()
+    node = _NODE.match(text, pos)
+    if node:
+        pos = node.end()
+        props, pos = _typed_value(text, pos) if text.startswith("{", pos) else ({}, pos)
+        if not text.startswith(")", pos):
+            raise ValueError(pos)
+        return props, pos + 1
+    opening = text[pos:pos + 1]
+    if opening in ("[", "{"):
+        closing = {"[": "]", "{": "}"}[opening]
+        items, keys = [], []
+        pos += 1
+        while not text.startswith(closing, pos):
+            if items:
+                if not text.startswith(", ", pos):
+                    raise ValueError(pos)
+                pos += 2
+            if opening == "{":
+                key = _KEY.match(text, pos)
+                if not key:
+                    raise ValueError(pos)
+                keys.append(key.group(2) or key.group(1).replace("``", "`"))
+                pos = key.end()
+            value, pos = _typed_value(text, pos)
+            items.append(value)
+        return (dict(zip(keys, items)) if opening == "{" else items), pos + 1
+    m = _BARE.match(text, pos)
+    if not m:
+        raise ValueError(pos)
+    word = m.group()
+    if word in ("NULL", "TRUE", "FALSE"):
+        return {"NULL": None, "TRUE": True, "FALSE": False}[word], m.end()
+    if _INT.match(word):
+        return int(word), m.end()
+    return (float(word) if _FLOAT.match(word) else word), m.end()
 
 
 def _plain_records(text):

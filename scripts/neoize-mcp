@@ -763,6 +763,11 @@ def handle(msg):
 
 
 def main():
+    try:
+        import neoizelocation
+        neoizelocation.publish()
+    except Exception as exc:
+        print(f"neoize: location not published: {exc}", file=sys.stderr)
     for line in sys.stdin:
         line = line.strip()
         if not line:

@@ -212,7 +212,8 @@ the host gates each tool call, so a write still asks.
 
 ### The same operations as a CLI (optional, for a terminal)
 
-`scripts/neoize` is the exact CLI the tools wrap, kept for a human in a terminal or a non-MCP context:
+`scripts/neoize` is the exact CLI the tools wrap, kept for a human in a terminal or a non-MCP context. In
+Claude Code's Bash tool it is the plain command `neoize`, because the plugin ships `bin/neoize`:
 
 ```
 neoize up                 # start the Neo4j (shared ~/.neoize in global mode, the project's own in project mode)
@@ -225,6 +226,7 @@ neoize apply              # end of work: regenerate + load structure, symbols, l
 neoize check [path]       # validate lessons files locally, before they touch the graph
 neoize sync-queries       # re-sync .neoize/queries from the plugin templates (queries only; --write to apply)
 neoize query "<cypher>"   # run one Cypher query ($product and $products are bound for scoping)
+neoize api                # one JSON request on stdin, one JSON response on stdout (see For other plugins)
 neoize product [--set ID] [--mode global|project]   # print or set the product and mode
 neoize promote --lessons a,b,c   # move project lessons up into the shared (universal) layer
 ```
@@ -251,6 +253,91 @@ matching the shipped compose: `NEOIZE_NEO4J_CONTAINER` (neoize-neo4j), `NEOIZE_N
 the shared server location and `NEOIZE_APPROVER` the work-state deferral approver (default `owner`). Inside
 the plugin the connection comes from the options you configured instead. The password is a local loopback
 throwaway, not a secret.
+
+## For other plugins
+
+Another plugin reaches the graph through one command, `neoize api`. It reads one JSON request on stdin and
+writes one JSON response on stdout. This is interface version 1. The number goes up only when a change would
+break an existing caller.
+
+```
+echo '{"interface": 1, "queries": [{"query": "RETURN $x AS x", "params": {"x": 3}}]}' | neoize api
+```
+
+The request:
+
+| Field | Meaning |
+| --- | --- |
+| `interface` | Required. The version you were written for, `1`. |
+| `queries` | A list of `{"query": "...", "params": {...}}`. Leave it out to ask only for the context. |
+| `server` | `"project"` (default) is the server this project uses. `"global"` is always the shared one. |
+| `timeout` | Seconds for the whole call, default 30. |
+
+`$product` and `$products` are bound in every query unless your `params` set them. Queries run in order and
+each one is its own transaction. Return scalars, lists and maps. Give every column a
+name with `AS`.
+
+The response:
+
+| Field | Meaning |
+| --- | --- |
+| `interface`, `version` | The interface version and the neoize version. |
+| `product`, `products`, `mode` | What the working directory resolves to. |
+| `project_dir`, `neoize_dir`, `project` | The project folder, its `.neoize` folder and the content of its `project.json`. |
+| `home` | The neoize home, `~/.neoize` or `NEOIZE_HOME`. |
+| `server`, `container`, `running` | The server you asked for, its container and whether it runs. |
+| `results` | One `{"rows": [{"x": 3}]}` per query, with JSON types. |
+| `error` | Only on a failure. |
+
+On a failure the exit status is not 0, stderr has the message and the response has
+`"error": {"code": "...", "message": "...", "may_have_run": false}`. The first failed query stops the call.
+`error.query` is then its index and `results` holds the queries before it. When `may_have_run` is true the
+query may have changed the graph, so do not send a write again without looking first.
+
+| Code | When |
+| --- | --- |
+| `bad_request` | The request is not valid. |
+| `unsupported_interface` | This neoize speaks another interface version. |
+| `not_running` | There are queries and the container is not running or Docker does not answer. |
+| `query_failed` | The graph refused the query or the connection broke. |
+| `timeout` | The time ran out. |
+| `internal` | Anything else. |
+
+The command connects with the `NEOIZE_NEO4J_*` variables of its caller or the defaults. The connection
+options you set in Claude Code reach only neoize's own hooks and MCP server.
+
+A neoize older than this command exits with status 2 and prints nothing on stdout.
+
+**Finding it.** In the Bash tool `neoize` is on PATH. In a hook or an MCP server it is not, so neoize writes
+its place to `~/.neoize/run/location.json` (under `NEOIZE_HOME` when that is set) at every session start:
+
+```json
+{"interface": 1, "version": "1.2.3", "command": "/path/to/neoize/bin/neoize"}
+```
+
+An update moves the plugin and removes the old folder later. Check that the command still exists before you
+use it and look on PATH when it does not:
+
+```python
+import json, os, shutil
+
+def find_neoize():
+    home = os.environ.get("NEOIZE_HOME") or os.path.expanduser("~/.neoize")
+    try:
+        with open(os.path.join(home, "run", "location.json"), encoding="utf-8") as f:
+            command = json.load(f)["command"]
+        if os.path.isfile(command):
+            return command
+    except (OSError, ValueError, KeyError):
+        pass
+    return shutil.which("neoize")
+```
+
+When several versions are in use the newest working one is published. Run the command in the folder of the
+session, because that is what the product is resolved from.
+
+**Keeping your nodes.** `neoize load-graph` deletes a product's structural nodes and loads them again. It
+keeps the task labels and every label that has a uniqueness constraint named `wf_<label>_key`.
 
 ## Keeping it fresh
 
@@ -320,6 +407,8 @@ skills/neoize-promote/            move a project lesson up into the shared (univ
 skills/neoize-cypher-help/        a Cypher primer plus example queries tailored to this graph, for the Neo4j Browser
 hooks/hooks.json                  PreToolUse registration
 hooks/graph-operation-reminder.py the operation reminder (triggers are data, in your .neoize/)
+hooks/publish-location.py         tells other plugins where neoize is
+bin/neoize                        the `neoize` command in the Bash tool
 scripts/neoize                    the CLI
 scripts/load-lessons              the lesson loader
 scripts/neoize-mcp                the bundled read-only Neo4j MCP server (no dependency)
