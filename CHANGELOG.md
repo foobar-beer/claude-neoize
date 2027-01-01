@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.18.1
+
+- With a craftline that is too old or missing, a link to neoize's `scripts/wf` now prints every command you need, in order. The marketplace update was missing. Without it Claude Code said that the old craftline was already the latest version or installed the old one again.
+- `neoize load-graph` no longer calls the records it saves task records. An older neoize could leave a session record in the graph of a user who never had a task. It is saved and kept as before.
+
 ## 0.18.0
 
 - **Breaking:** `wf`, the DONE gate, the `wf_*` tools, `/neoize:status` and the task messages at session start, stop and compaction moved to the craftline plugin. If you use them, install it with `claude plugin marketplace add foobar-beer/claude-craftline` and `claude plugin install craftline@craftline`. If you already have craftline, update both. The commands are in the README under "Updating". Your tasks stay in the graph and every `wf` command works as before. The status command is now `/craftline:status`.

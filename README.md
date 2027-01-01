@@ -100,6 +100,7 @@ Do not skip the first command. Without it an update can answer that you already 
 If you have craftline, update it as well. From neoize 0.18 on the `wf` command comes from there:
 
 ```
+claude plugin marketplace update craftline
 claude plugin update craftline@craftline
 ```
 
@@ -168,6 +169,7 @@ graph and carry on:
 
 ```
 claude plugin marketplace add foobar-beer/claude-craftline
+claude plugin marketplace update craftline
 claude plugin install craftline@craftline
 ```
 

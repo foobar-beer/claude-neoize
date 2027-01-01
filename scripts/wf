@@ -50,15 +50,21 @@ def main():
         wf = next((path for path in paths if os.access(path, os.X_OK)), None)
     if wf:
         os.execv(wf, [wf, *sys.argv[1:]])
+    # Without the marketplace update Claude Code compares with its old copy of the marketplace. It then calls
+    # an old craftline the latest version or installs the old one again.
     if known:
-        why = (f"the installed version {known[0].get('version')} is too old to have it. "
-               f"Update it with: claude plugin update {known[0]['id']}")
+        plugin = known[0]["id"]
+        why = (f"the installed version {known[0].get('version')} is too old to have it. Update it with:\n"
+               f"  claude plugin marketplace update {plugin.partition('@')[2]}\n"
+               f"  claude plugin update {plugin}")
     elif known is None:
         why = ("the claude command did not say where that is installed. Put claude on your PATH or run wf "
                "inside Claude Code with craftline installed.")
     else:
-        why = ("that is not installed. Install it with: claude plugin marketplace add "
-               "foobar-beer/claude-craftline && claude plugin install craftline@craftline")
+        why = ("that is not installed. Install it with:\n"
+               "  claude plugin marketplace add foobar-beer/claude-craftline\n"
+               "  claude plugin marketplace update craftline\n"
+               "  claude plugin install craftline@craftline")
     print(f"wf moved from neoize to the craftline plugin and {why}", file=sys.stderr)
     return NOT_FOUND
 
