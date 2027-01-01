@@ -126,6 +126,8 @@ class TestRealGraph(unittest.TestCase):
         self.assertEqual(self.records(), before)
 
     def test_neoize_alone_works_and_never_mentions_tasks(self):
+        # Left by the compaction hook of neoize 0.17, which a user without tasks had as well.
+        self.write_records({"Session": SEED["Session"]})
         plugin = copy_plugin(os.path.join(self.tmp, "plugin"))
         os.makedirs(os.path.join(self.tmp, "project", ".neoize", "lessons"))
         shutil.copy(os.path.join(plugin, "templates", "lessons.example.json"),
@@ -151,6 +153,8 @@ class TestRealGraph(unittest.TestCase):
         for (name, _), answer in zip(calls, answers[2:]):
             self.assertFalse(answer["result"]["isError"], (name, answer))
         self.assertEqual(answers[-1]["result"]["content"][0]["text"], "n\n2")
+        self.assertIn("Saved 1 record(s) that exist only in the graph", out)
+        out = out.replace(self.saved, "")  # the folder is called workstate
         self.assertIsNone(TASK_WORDS.search(out), out)
 
     def test_http_and_cypher_shell_give_the_same_rows(self):

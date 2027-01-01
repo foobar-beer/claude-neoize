@@ -91,18 +91,23 @@ class TestForwarder(unittest.TestCase):
         bin_ = self.plugin("cache")
         self.assertRan(f"{bin_}/wf", self.run_wf("status", path=[second, other, bin_]), "status")
 
-    def assertRefused(self, *parts, path):
+    def assertRefused(self, reason, *commands, path):
+        """One line with the reason, then exactly these commands in this order, each on its own line."""
         proc = self.run_wf("status", path=path)
         self.assertEqual((proc.returncode, proc.stdout), (127, ""))
-        self.assertEqual(len(proc.stderr.splitlines()), 1)
-        for part in ("wf moved from neoize to the craftline plugin", *parts):
-            self.assertIn(part, proc.stderr)
+        first, *rest = proc.stderr.splitlines()
+        self.assertIn("wf moved from neoize to the craftline plugin", first)
+        self.assertIn(reason, first)
+        self.assertEqual(rest, ["  " + command for command in commands])
 
     def test_without_a_usable_craftline_it_says_what_to_do(self):
-        self.assertRefused("not installed", "claude plugin install craftline@craftline", path=[self.claude])
+        self.assertRefused("not installed", "claude plugin marketplace add foobar-beer/claude-craftline",
+                           "claude plugin marketplace update craftline",
+                           "claude plugin install craftline@craftline", path=[self.claude])
         self.plugin("old", wf=False)
         self.plugins([{"id": "craftline@craftline", "version": "0.2.2", "enabled": True, "at": "old"}])
-        self.assertRefused("0.2.2 is too old", "claude plugin update craftline@craftline", path=[self.claude])
+        self.assertRefused("0.2.2 is too old", "claude plugin marketplace update craftline",
+                           "claude plugin update craftline@craftline", path=[self.claude])
         self.script(os.path.join(self.claude, "claude"), "#!/bin/sh\necho broken; exit 1\n")
         self.assertRefused("did not say where", path=[self.claude])
         if not shutil.which("claude", path="/usr/bin:/bin"):
