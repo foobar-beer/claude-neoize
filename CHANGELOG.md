@@ -1,14 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.18.0
 
-- **Breaking:** `wf`, the DONE gate, the `wf_*` tools, `/neoize:status` and the task messages at session start, stop and compaction moved to the craftline plugin. If you use them, install it with `claude plugin marketplace add foobar-beer/claude-craftline` and `claude plugin install craftline@craftline`. If you already have craftline, update it together with neoize. Your tasks stay in the graph and every `wf` command works as before. The status command is now `/craftline:status`.
+- **Breaking:** `wf`, the DONE gate, the `wf_*` tools, `/neoize:status` and the task messages at session start, stop and compaction moved to the craftline plugin. If you use them, install it with `claude plugin marketplace add foobar-beer/claude-craftline` and `claude plugin install craftline@craftline`. If you already have craftline, update both. The commands are in the README under "Updating". Your tasks stay in the graph and every `wf` command works as before. The status command is now `/craftline:status`.
 - A link to neoize's `scripts/wf` still works once craftline is installed. Without craftline it exits with an error that says how to install it.
 - If you use neoize only for lessons and the code graph there is nothing to do.
 - `neoize` is a plain command in the Bash tool after install.
 - `neoize api` lets another plugin query the graph with JSON in and JSON out. See "For other plugins" in the README.
-- Reloading the code graph saves and keeps the task records, also when craftline is not installed. A failed query now stops the reload. It used to leave records out of the saved file without a word.
-- An empty graph no longer overwrites the saved task records when the code graph is loaded.
+- Reloading the code graph saves and keeps the task records, also when craftline is not installed. A failed query stops the reload before anything is deleted.
+- An empty graph leaves the saved task records as they are when the code graph is loaded.
 
 ## 0.17.1
 
